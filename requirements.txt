@@ -1,0 +1,14 @@
+pandas
+numpy
+matplotlib
+seaborn
+scikit-learn
+sweetviz
+ydata-profiling
+graphviz
+tqdm
+xgboost
+lightgbm
+catboost
+ipykernel
+jupyter
