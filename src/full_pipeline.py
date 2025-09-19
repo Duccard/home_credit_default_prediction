@@ -3,11 +3,6 @@ import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.impute import SimpleImputer
 
-import numpy as np
-import pandas as pd
-from sklearn.base import BaseEstimator, TransformerMixin
-from sklearn.impute import SimpleImputer
-
 
 class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
     def __init__(
@@ -62,8 +57,45 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         self.imp_zero_ = None
         self.imp_median_ = None
 
-    # ----------------------- helpers -----------------------
+    # ----------------- NEW: Core ratios -----------------
+    def _add_core_ratios(self, df: pd.DataFrame) -> pd.DataFrame:
+        df = df.copy()
+        safe_div = lambda a, b: np.where(b != 0, a / b, np.nan)
 
+        if {"APP_AMT_CREDIT", "APP_AMT_INCOME_TOTAL"}.issubset(df.columns):
+            df["credit_to_income"] = safe_div(
+                df["APP_AMT_CREDIT"], df["APP_AMT_INCOME_TOTAL"]
+            )
+        if {"APP_AMT_ANNUITY", "APP_AMT_INCOME_TOTAL"}.issubset(df.columns):
+            df["annuity_to_income"] = safe_div(
+                df["APP_AMT_ANNUITY"], df["APP_AMT_INCOME_TOTAL"]
+            )
+        if {"APP_AMT_ANNUITY", "APP_AMT_CREDIT"}.issubset(df.columns):
+            df["annuity_to_credit"] = safe_div(
+                df["APP_AMT_ANNUITY"], df["APP_AMT_CREDIT"]
+            )
+        if {"APP_AMT_GOODS_PRICE", "APP_AMT_CREDIT"}.issubset(df.columns):
+            df["goods_to_credit"] = safe_div(
+                df["APP_AMT_GOODS_PRICE"], df["APP_AMT_CREDIT"]
+            )
+        if {"APP_AMT_INCOME_TOTAL", "APP_CNT_FAM_MEMBERS"}.issubset(df.columns):
+            df["income_per_person"] = safe_div(
+                df["APP_AMT_INCOME_TOTAL"], df["APP_CNT_FAM_MEMBERS"]
+            )
+
+        # add missingness flags for ratios
+        for col in [
+            "credit_to_income",
+            "annuity_to_income",
+            "annuity_to_credit",
+            "goods_to_credit",
+            "income_per_person",
+        ]:
+            df[col + "_isna"] = df[col].isna().astype("int8")
+
+        return df
+
+    # ----------------- helpers -----------------
     @staticmethod
     def _standardize_target(df: pd.DataFrame) -> pd.DataFrame:
         if "APP_TARGET" in df.columns and "TARGET" not in df.columns:
@@ -140,7 +172,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
 
     def _apply_imputations(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
-        # APP block
         if self._app_num_cols_:
             df.loc[:, self._app_num_cols_] = self.imp_app_num_.transform(
                 df[self._app_num_cols_]
@@ -149,7 +180,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
             df.loc[:, self._app_cat_cols_] = self.imp_app_cat_.transform(
                 df[self._app_cat_cols_]
             )
-        # Other blocks
         if self._block_zero_cols_:
             df.loc[:, self._block_zero_cols_] = self.imp_zero_.transform(
                 df[self._block_zero_cols_]
@@ -158,7 +188,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
             df.loc[:, self._block_median_cols_] = self.imp_median_.transform(
                 df[self._block_median_cols_]
             )
-        # Specific safeguards if still missing
         for col in ["APP_DAYS_EMPLOYED_YEARS", "APP_DAYS_LAST_PHONE_CHANGE_YEARS"]:
             if col in df.columns and df[col].isna().any():
                 df[col] = df[col].fillna(np.nanmedian(df[col].values))
@@ -185,18 +214,17 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 df[ycol] = np.nan
         return df
 
-    # ----------------------- fit / transform -----------------------
-
+    # ----------------- fit / transform -----------------
     def fit(self, X: pd.DataFrame, y=None):
         df = X.copy()
         df = self._standardize_target(df)
 
-        # Remember which raw DAYS_* existed on TRAIN
+        # remember raw DAYS_* seen at fit
         self._fitted_day_cols_ = [
             c for c in df.columns if ("DAYS" in c and not c.endswith("_YEARS"))
         ]
 
-        # 1) Learn rare-category keeps on TRAIN
+        # rare categories
         self._kept_categories = {}
         for col in self.cols_to_collapse:
             if col in df.columns:
@@ -204,11 +232,11 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 keep = set(vc[vc >= self.rare_threshold].index)
                 self._kept_categories[col] = keep
 
-        # 2) Deterministic transforms (define schema)
+        # deterministic transforms
         df = self._apply_categorical_collapse(df)
         df = self._transform_days_columns(df, drop_raw=self.drop_days_raw)
 
-        # 2.1) Decide which columns get flags (based on TRAIN missingness), then add them
+        # missing flags
         if self.make_missing_flags:
             miss_rate = df.isna().mean()
             self._flag_cols_ = [
@@ -216,11 +244,11 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
             ]
             df = self._add_missing_flags(df)
 
-        # 3) Discover columns AFTER transforms (+ flags)
+        # discover cols
         self._app_num_cols_, self._app_cat_cols_ = self._find_app_cols(df)
         self._block_zero_cols_, self._block_median_cols_ = self._split_block_columns(df)
 
-        # 4) Fit imputers on transformed TRAIN
+        # fit imputers
         if self._app_num_cols_:
             self.imp_app_num_ = SimpleImputer(strategy="median").fit(
                 df[self._app_num_cols_]
@@ -238,7 +266,7 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 df[self._block_median_cols_]
             )
 
-        # 5) Learn clipping bounds on transformed TRAIN
+        # clipping bounds
         self._clip_cols_ = self._choose_clip_cols(df)
         self._clip_bounds_ = {}
         for c in self._clip_cols_:
@@ -256,8 +284,12 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 )
                 self._clip_bounds_[c] = (lower, upper)
 
-        # 6) Freeze schema (includes flags)
-        self._columns_after_fit_ = df.columns.tolist()
+        # build schema after imputations + ratios
+        df_tmp = df.copy()
+        df_tmp = self._apply_imputations(df_tmp)
+        df_tmp = self._add_core_ratios(df_tmp)
+
+        self._columns_after_fit_ = df_tmp.columns.tolist()
         return self
 
     def transform(self, X: pd.DataFrame) -> pd.DataFrame:
@@ -265,16 +297,24 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         df = self._standardize_target(df)
         df = self._apply_categorical_collapse(df)
         df = self._transform_days_columns(df, drop_raw=self.drop_days_raw)
-        df = self._ensure_years_placeholders(
-            df
-        )  # ensure *_YEARS even if raw DAYS_* missing
+        df = self._ensure_years_placeholders(df)
 
-        # Add the same missing-value flags as decided on TRAIN
+        # missing flags
         df = self._add_missing_flags(df)
 
-        # Align, impute, clip
-        df = self._align_columns(df)  # align BEFORE imputations
+        # align to pre-imputation schema
+        df = self._align_columns(df)
+
+        # impute
         df = self._apply_imputations(df)
+
+        # add ratios
+        df = self._add_core_ratios(df)
+
+        # realign to full schema (includes ratios)
+        df = self._align_columns(df)
+
+        # clip outliers
         df = self._apply_clipping(df)
         return df
 
