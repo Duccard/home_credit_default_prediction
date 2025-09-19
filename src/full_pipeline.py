@@ -18,6 +18,9 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         zero_prefixes: tuple = ("CNT_", "NFLAG_", "FLAG_"),
         make_missing_flags: bool = True,
         min_missing_rate: float = 0.0,
+        # NEW: EXT binning config
+        ext_cols: tuple = ("APP_EXT_SOURCE_1", "APP_EXT_SOURCE_2", "APP_EXT_SOURCE_3"),
+        ext_q: int = 10,
     ):
         self.rare_threshold = rare_threshold
         self.cols_to_collapse = cols_to_collapse or [
@@ -40,15 +43,20 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         self.min_missing_rate = float(min_missing_rate)
         self._flag_cols_ = []  # columns that will get _isna flags
 
+        # EXT binning
+        self.ext_cols = list(ext_cols)
+        self.ext_q = int(ext_q)
+        self._ext_bins_ = {}  # col -> quantile edges
+
         # Learned state
-        self._kept_categories = {}  # col -> set(kept values)
-        self._fitted_day_cols_ = []  # raw DAYS_* seen at fit
+        self._kept_categories = {}
+        self._fitted_day_cols_ = []
         self._app_num_cols_ = []
         self._app_cat_cols_ = []
         self._block_zero_cols_ = []
         self._block_median_cols_ = []
         self._clip_cols_ = []
-        self._clip_bounds_ = {}  # col -> (lower, upper)
+        self._clip_bounds_ = {}
         self._columns_after_fit_ = None
 
         # Imputers
@@ -57,7 +65,7 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         self.imp_zero_ = None
         self.imp_median_ = None
 
-    # ----------------- NEW: Core ratios -----------------
+    # ----------------- Core ratios -----------------
     def _add_core_ratios(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
         safe_div = lambda a, b: np.where(b != 0, a / b, np.nan)
@@ -83,7 +91,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 df["APP_AMT_INCOME_TOTAL"], df["APP_CNT_FAM_MEMBERS"]
             )
 
-        # add missingness flags for ratios
         for col in [
             "credit_to_income",
             "annuity_to_income",
@@ -92,7 +99,30 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
             "income_per_person",
         ]:
             df[col + "_isna"] = df[col].isna().astype("int8")
+        return df
 
+    # ----------------- EXT binning helpers -----------------
+    def _fit_ext_bins(self, df: pd.DataFrame):
+        """Learn quantile edges (e.g., deciles) for EXT columns on TRAIN (after imputation)."""
+        self._ext_bins_.clear()
+        qs = np.linspace(0.0, 1.0, self.ext_q + 1)
+        for c in self.ext_cols:
+            if c in df.columns and pd.api.types.is_numeric_dtype(df[c]):
+                edges = df[c].quantile(qs).to_numpy()
+                edges = np.unique(edges)  # drop duplicates
+                if edges.size >= 3:  # need at least 2 intervals
+                    self._ext_bins_[c] = edges
+
+    def _apply_ext_bins(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Apply learned bin edges; output *_q columns as ordered codes 0..K-1 (NaN kept)."""
+        if not self._ext_bins_:
+            return df
+        df = df.copy()
+        for c, edges in self._ext_bins_.items():
+            if c in df.columns:
+                qcol = f"{c}_q"
+                cats = pd.cut(df[c], bins=edges, include_lowest=True, duplicates="drop")
+                df[qcol] = cats.cat.codes.replace(-1, np.nan).astype("float32")
         return df
 
     # ----------------- helpers -----------------
@@ -266,7 +296,7 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 df[self._block_median_cols_]
             )
 
-        # clipping bounds
+        # clipping bounds from TRAIN
         self._clip_cols_ = self._choose_clip_cols(df)
         self._clip_bounds_ = {}
         for c in self._clip_cols_:
@@ -284,10 +314,12 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 )
                 self._clip_bounds_[c] = (lower, upper)
 
-        # build schema after imputations + ratios
+        # build schema after imputations + ratios + EXT bins
         df_tmp = df.copy()
         df_tmp = self._apply_imputations(df_tmp)
         df_tmp = self._add_core_ratios(df_tmp)
+        self._fit_ext_bins(df_tmp)
+        df_tmp = self._apply_ext_bins(df_tmp)
 
         self._columns_after_fit_ = df_tmp.columns.tolist()
         return self
@@ -308,10 +340,11 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         # impute
         df = self._apply_imputations(df)
 
-        # add ratios
+        # ratios + EXT bins
         df = self._add_core_ratios(df)
+        df = self._apply_ext_bins(df)
 
-        # realign to full schema (includes ratios)
+        # realign to full schema (includes ratios & *_q)
         df = self._align_columns(df)
 
         # clip outliers
