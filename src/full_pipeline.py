@@ -18,7 +18,11 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         zero_prefixes: tuple = ("CNT_", "NFLAG_", "FLAG_"),
         make_missing_flags: bool = True,
         min_missing_rate: float = 0.0,
-        # NEW: EXT binning config
+        # Demographics & stability config
+        age_bins: tuple = (0, 25, 40, 60, 120),
+        emp_bins: tuple = (0, 1, 3, 10, 60),
+        fam_bins: tuple = (0, 1, 3, 10),
+        # EXT binning config
         ext_cols: tuple = ("APP_EXT_SOURCE_1", "APP_EXT_SOURCE_2", "APP_EXT_SOURCE_3"),
         ext_q: int = 10,
     ):
@@ -65,10 +69,15 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         self.imp_zero_ = None
         self.imp_median_ = None
 
+        # Demo/stability bins
+        self.age_bins = tuple(age_bins)
+        self.emp_bins = tuple(emp_bins)
+        self.fam_bins = tuple(fam_bins)
+
     # ----------------- Core ratios -----------------
     def _add_core_ratios(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
-        safe_div = lambda a, b: np.where(b != 0, a / b, np.nan)
+        safe_div = lambda a, b: np.where((b != 0) & (~pd.isna(b)), a / b, np.nan)
 
         if {"APP_AMT_CREDIT", "APP_AMT_INCOME_TOTAL"}.issubset(df.columns):
             df["credit_to_income"] = safe_div(
@@ -103,18 +112,16 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
 
     # ----------------- EXT binning helpers -----------------
     def _fit_ext_bins(self, df: pd.DataFrame):
-        """Learn quantile edges (e.g., deciles) for EXT columns on TRAIN (after imputation)."""
         self._ext_bins_.clear()
         qs = np.linspace(0.0, 1.0, self.ext_q + 1)
         for c in self.ext_cols:
             if c in df.columns and pd.api.types.is_numeric_dtype(df[c]):
                 edges = df[c].quantile(qs).to_numpy()
-                edges = np.unique(edges)  # drop duplicates
-                if edges.size >= 3:  # need at least 2 intervals
+                edges = np.unique(edges)
+                if edges.size >= 3:
                     self._ext_bins_[c] = edges
 
     def _apply_ext_bins(self, df: pd.DataFrame) -> pd.DataFrame:
-        """Apply learned bin edges; output *_q columns as ordered codes 0..K-1 (NaN kept)."""
         if not self._ext_bins_:
             return df
         df = df.copy()
@@ -125,7 +132,59 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 df[qcol] = cats.cat.codes.replace(-1, np.nan).astype("float32")
         return df
 
-    # ----------------- helpers -----------------
+    # ----------------- Demographics & stability -----------------
+    def _add_demo_stability(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Create age/employment/family size groups + simple stability flags
+        using *_YEARS columns (after DAYS->YEARS + imputation).
+        """
+        df = df.copy()
+
+        # Age groups
+        if "APP_DAYS_BIRTH_YEARS" in df.columns:
+            age = df["APP_DAYS_BIRTH_YEARS"].clip(lower=0)
+            df["age_group"] = (
+                pd.cut(age, bins=self.age_bins, right=False, include_lowest=True)
+                .astype("category")
+                .cat.codes.replace(-1, np.nan)
+                .astype("float32")
+            )
+            df["is_young"] = (age < 25).astype("int8")
+            df["is_senior"] = (age >= 60).astype("int8")
+
+        # Employment length groups
+        if "APP_DAYS_EMPLOYED_YEARS" in df.columns:
+            emp = df["APP_DAYS_EMPLOYED_YEARS"].clip(lower=0)
+            df["emp_tenure_group"] = (
+                pd.cut(emp, bins=self.emp_bins, right=False, include_lowest=True)
+                .astype("category")
+                .cat.codes.replace(-1, np.nan)
+                .astype("float32")
+            )
+            df["is_short_emp"] = (emp < 1).astype("int8")
+            df["is_mid_emp"] = ((emp >= 1) & (emp < 3)).astype("int8")
+            df["is_long_emp"] = (emp >= 10).astype("int8")
+
+        # Family size groups
+        if "APP_CNT_FAM_MEMBERS" in df.columns:
+            fam = df["APP_CNT_FAM_MEMBERS"].clip(lower=0)
+            df["family_size_group"] = (
+                pd.cut(fam, bins=self.fam_bins, right=False, include_lowest=True)
+                .astype("category")
+                .cat.codes.replace(-1, np.nan)
+                .astype("float32")
+            )
+            df["is_large_family"] = (fam >= 4).astype("int8")
+            df["is_single"] = (fam <= 1).astype("int8")
+
+        # Asset ownership to int
+        for c in ["APP_FLAG_OWN_CAR", "APP_FLAG_OWN_REALTY"]:
+            if c in df.columns:
+                df[c] = df[c].astype("int8") if df[c].dtype != "int8" else df[c]
+
+        return df
+
+    # ----------------- generic helpers -----------------
     @staticmethod
     def _standardize_target(df: pd.DataFrame) -> pd.DataFrame:
         if "APP_TARGET" in df.columns and "TARGET" not in df.columns:
@@ -296,7 +355,7 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 df[self._block_median_cols_]
             )
 
-        # clipping bounds from TRAIN
+        # clipping bounds from TRAIN (based on pre-imputation money-like cols)
         self._clip_cols_ = self._choose_clip_cols(df)
         self._clip_bounds_ = {}
         for c in self._clip_cols_:
@@ -314,12 +373,13 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 )
                 self._clip_bounds_[c] = (lower, upper)
 
-        # build schema after imputations + ratios + EXT bins
+        # build schema after imputations + ratios + EXT bins + demo/stability
         df_tmp = df.copy()
         df_tmp = self._apply_imputations(df_tmp)
         df_tmp = self._add_core_ratios(df_tmp)
         self._fit_ext_bins(df_tmp)
         df_tmp = self._apply_ext_bins(df_tmp)
+        df_tmp = self._add_demo_stability(df_tmp)
 
         self._columns_after_fit_ = df_tmp.columns.tolist()
         return self
@@ -340,14 +400,13 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         # impute
         df = self._apply_imputations(df)
 
-        # ratios + EXT bins
+        # ratios + EXT bins + demo/stability
         df = self._add_core_ratios(df)
         df = self._apply_ext_bins(df)
+        df = self._add_demo_stability(df)
 
-        # realign to full schema (includes ratios & *_q)
+        # realign + clip
         df = self._align_columns(df)
-
-        # clip outliers
         df = self._apply_clipping(df)
         return df
 
