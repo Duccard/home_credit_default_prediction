@@ -45,12 +45,12 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         # Missing flags config/state
         self.make_missing_flags = make_missing_flags
         self.min_missing_rate = float(min_missing_rate)
-        self._flag_cols_ = []  # columns that will get _isna flags
+        self._flag_cols_ = []
 
         # EXT binning
         self.ext_cols = list(ext_cols)
         self.ext_q = int(ext_q)
-        self._ext_bins_ = {}  # col -> quantile edges
+        self._ext_bins_ = {}
 
         # Learned state
         self._kept_categories = {}
@@ -134,13 +134,8 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
 
     # ----------------- Demographics & stability -----------------
     def _add_demo_stability(self, df: pd.DataFrame) -> pd.DataFrame:
-        """
-        Create age/employment/family size groups + simple stability flags
-        using *_YEARS columns (after DAYS->YEARS + imputation).
-        """
         df = df.copy()
 
-        # Age groups
         if "APP_DAYS_BIRTH_YEARS" in df.columns:
             age = df["APP_DAYS_BIRTH_YEARS"].clip(lower=0)
             df["age_group"] = (
@@ -152,7 +147,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
             df["is_young"] = (age < 25).astype("int8")
             df["is_senior"] = (age >= 60).astype("int8")
 
-        # Employment length groups
         if "APP_DAYS_EMPLOYED_YEARS" in df.columns:
             emp = df["APP_DAYS_EMPLOYED_YEARS"].clip(lower=0)
             df["emp_tenure_group"] = (
@@ -165,7 +159,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
             df["is_mid_emp"] = ((emp >= 1) & (emp < 3)).astype("int8")
             df["is_long_emp"] = (emp >= 10).astype("int8")
 
-        # Family size groups
         if "APP_CNT_FAM_MEMBERS" in df.columns:
             fam = df["APP_CNT_FAM_MEMBERS"].clip(lower=0)
             df["family_size_group"] = (
@@ -177,7 +170,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
             df["is_large_family"] = (fam >= 4).astype("int8")
             df["is_single"] = (fam <= 1).astype("int8")
 
-        # Asset ownership to int
         for c in ["APP_FLAG_OWN_CAR", "APP_FLAG_OWN_REALTY"]:
             if c in df.columns:
                 df[c] = df[c].astype("int8") if df[c].dtype != "int8" else df[c]
@@ -247,7 +239,8 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         df = df.copy()
         for col, keep in self._kept_categories.items():
             if col in df.columns:
-                df[col] = df[col].where(df[col].isin(keep), "Other")
+                mask_keep = df[col].isin(keep)
+                df.loc[~mask_keep & df[col].notna(), col] = "Other"
         return df
 
     def _add_missing_flags(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -308,12 +301,10 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         df = X.copy()
         df = self._standardize_target(df)
 
-        # remember raw DAYS_* seen at fit
         self._fitted_day_cols_ = [
             c for c in df.columns if ("DAYS" in c and not c.endswith("_YEARS"))
         ]
 
-        # rare categories
         self._kept_categories = {}
         for col in self.cols_to_collapse:
             if col in df.columns:
@@ -321,11 +312,9 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 keep = set(vc[vc >= self.rare_threshold].index)
                 self._kept_categories[col] = keep
 
-        # deterministic transforms
         df = self._apply_categorical_collapse(df)
         df = self._transform_days_columns(df, drop_raw=self.drop_days_raw)
 
-        # missing flags
         if self.make_missing_flags:
             miss_rate = df.isna().mean()
             self._flag_cols_ = [
@@ -333,11 +322,9 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
             ]
             df = self._add_missing_flags(df)
 
-        # discover cols
         self._app_num_cols_, self._app_cat_cols_ = self._find_app_cols(df)
         self._block_zero_cols_, self._block_median_cols_ = self._split_block_columns(df)
 
-        # fit imputers
         if self._app_num_cols_:
             self.imp_app_num_ = SimpleImputer(strategy="median").fit(
                 df[self._app_num_cols_]
@@ -355,7 +342,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 df[self._block_median_cols_]
             )
 
-        # clipping bounds from TRAIN (based on pre-imputation money-like cols)
         self._clip_cols_ = self._choose_clip_cols(df)
         self._clip_bounds_ = {}
         for c in self._clip_cols_:
@@ -373,7 +359,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 )
                 self._clip_bounds_[c] = (lower, upper)
 
-        # build schema after imputations + ratios + EXT bins + demo/stability
         df_tmp = df.copy()
         df_tmp = self._apply_imputations(df_tmp)
         df_tmp = self._add_core_ratios(df_tmp)
@@ -391,24 +376,117 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         df = self._transform_days_columns(df, drop_raw=self.drop_days_raw)
         df = self._ensure_years_placeholders(df)
 
-        # missing flags
         df = self._add_missing_flags(df)
-
-        # align to pre-imputation schema
         df = self._align_columns(df)
-
-        # impute
         df = self._apply_imputations(df)
 
-        # ratios + EXT bins + demo/stability
         df = self._add_core_ratios(df)
         df = self._apply_ext_bins(df)
         df = self._add_demo_stability(df)
 
-        # realign + clip
         df = self._align_columns(df)
         df = self._apply_clipping(df)
         return df
 
     def fit_transform(self, X: pd.DataFrame, y=None) -> pd.DataFrame:
         return self.fit(X, y).transform(X)
+
+
+# ----------------- PREVIOUS APPLICATION AGGREGATES -----------------
+def make_prev_features(prev: pd.DataFrame) -> pd.DataFrame:
+    """
+    Essential aggregates from previous_application (leakage-safe: DAYS_DECISION <= 0).
+    Output: one row per SK_ID_CURR with PREV_-prefixed features.
+    """
+    df = prev.copy()
+    if "DAYS_DECISION" in df.columns:
+        df = df[df["DAYS_DECISION"] <= 0]
+
+    agg = df.groupby("SK_ID_CURR").agg(
+        PREV_RECORDS_COUNT=("SK_ID_PREV", "count"),
+        PREV_DAYS_DECISION_MAX=("DAYS_DECISION", "max"),
+        PREV_AMT_CREDIT_MEAN=("AMT_CREDIT", "mean"),
+        PREV_AMT_CREDIT_MAX=("AMT_CREDIT", "max"),
+    )
+
+    status_counts = (
+        df.groupby(["SK_ID_CURR", "NAME_CONTRACT_STATUS"]).size().unstack(fill_value=0)
+    )
+    status_frac = status_counts.div(status_counts.sum(axis=1), axis=0)
+
+    for status in ["Approved", "Refused"]:
+        if status in status_frac.columns:
+            agg[f"PREV_STATUS_{status}"] = status_frac[status]
+        else:
+            agg[f"PREV_STATUS_{status}"] = 0.0
+
+    return agg.reset_index()
+
+
+# ----------------- BUREAU AGGREGATES (MINIMAL) -----------------
+def make_bureau_features(bureau: pd.DataFrame) -> pd.DataFrame:
+    """
+    Minimal, leakage-safe Bureau features per SK_ID_CURR.
+    Returns 8 essentials:
+      - BUREAU_RECORDS_COUNT
+      - BUREAU_ACTIVE_SHARE
+      - BUREAU_CREDIT_SUM_SUM
+      - BUREAU_DEBT_SUM_TOTAL
+      - BUREAU_DEBT_TO_CREDIT_SUM
+      - BUREAU_DPD_MAX
+      - BUREAU_PROLONG_SUM
+      - BUREAU_DAYS_CREDIT_MAX
+    """
+    df = bureau.copy()
+
+    # Replace sentinel
+    for c in ["DAYS_CREDIT_ENDDATE", "DAYS_ENDDATE_FACT", "DAYS_CREDIT"]:
+        if c in df.columns:
+            df[c] = df[c].replace(365243, np.nan)
+
+    # Ensure needed columns exist with sensible defaults
+    if "CREDIT_ACTIVE" not in df.columns:
+        df["CREDIT_ACTIVE"] = ""
+    if "AMT_CREDIT_SUM" not in df.columns:
+        df["AMT_CREDIT_SUM"] = np.nan
+    if "AMT_CREDIT_SUM_DEBT" not in df.columns:
+        df["AMT_CREDIT_SUM_DEBT"] = np.nan
+    if "CREDIT_DAY_OVERDUE" not in df.columns:
+        df["CREDIT_DAY_OVERDUE"] = np.nan
+    if "CNT_CREDIT_PROLONG" not in df.columns:
+        df["CNT_CREDIT_PROLONG"] = np.nan
+    if "DAYS_CREDIT" not in df.columns:
+        df["DAYS_CREDIT"] = np.nan
+
+    df["IS_ACTIVE"] = (df["CREDIT_ACTIVE"] == "Active").astype("int8")
+
+    g = df.groupby("SK_ID_CURR", sort=False)
+
+    out = pd.DataFrame(
+        {
+            "BUREAU_RECORDS_COUNT": g.size(),
+            "BUREAU_CREDIT_SUM_SUM": g["AMT_CREDIT_SUM"].sum(min_count=1),
+            "BUREAU_DEBT_SUM_TOTAL": g["AMT_CREDIT_SUM_DEBT"].sum(min_count=1),
+            "BUREAU_DPD_MAX": g["CREDIT_DAY_OVERDUE"].max(min_count=1),
+            "BUREAU_PROLONG_SUM": g["CNT_CREDIT_PROLONG"].sum(min_count=1),
+            "BUREAU_DAYS_CREDIT_MAX": g["DAYS_CREDIT"].max(min_count=1),
+            "BUREAU_ACTIVE_COUNT": g["IS_ACTIVE"].sum(min_count=1),
+        }
+    )
+
+    # Ratios (safe)
+    out["BUREAU_ACTIVE_SHARE"] = (
+        out["BUREAU_ACTIVE_COUNT"] / out["BUREAU_RECORDS_COUNT"]
+    ).replace([np.inf, np.nan], 0.0)
+
+    out["BUREAU_DEBT_TO_CREDIT_SUM"] = (
+        out["BUREAU_DEBT_SUM_TOTAL"] / out["BUREAU_CREDIT_SUM_SUM"]
+    ).replace([np.inf, np.nan], 0.0)
+
+    # Risk fields: NA -> 0 is reasonable for counts and dpd
+    out[["BUREAU_DPD_MAX", "BUREAU_PROLONG_SUM"]] = out[
+        ["BUREAU_DPD_MAX", "BUREAU_PROLONG_SUM"]
+    ].fillna(0)
+
+    out = out.drop(columns=["BUREAU_ACTIVE_COUNT"]).reset_index()
+    return out
