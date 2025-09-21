@@ -2,6 +2,13 @@ import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.model_selection import StratifiedKFold
+from sklearn.pipeline import Pipeline
+
+# ------------------------------------------------------------------
+# YOUR EXISTING PIPELINE + FEATURE BUILDERS (as provided)
+# ------------------------------------------------------------------
 
 
 class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
@@ -74,7 +81,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         self.emp_bins = tuple(emp_bins)
         self.fam_bins = tuple(fam_bins)
 
-    # ----------------- Core ratios -----------------
     def _add_core_ratios(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
         safe_div = lambda a, b: np.where((b != 0) & (~pd.isna(b)), a / b, np.nan)
@@ -110,7 +116,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
             df[col + "_isna"] = df[col].isna().astype("int8")
         return df
 
-    # ----------------- EXT binning helpers -----------------
     def _fit_ext_bins(self, df: pd.DataFrame):
         self._ext_bins_.clear()
         qs = np.linspace(0.0, 1.0, self.ext_q + 1)
@@ -132,7 +137,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 df[qcol] = cats.cat.codes.replace(-1, np.nan).astype("float32")
         return df
 
-    # ----------------- Demographics & stability -----------------
     def _add_demo_stability(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
 
@@ -176,7 +180,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
 
         return df
 
-    # ----------------- generic helpers -----------------
     @staticmethod
     def _standardize_target(df: pd.DataFrame) -> pd.DataFrame:
         if "APP_TARGET" in df.columns and "TARGET" not in df.columns:
@@ -296,7 +299,6 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
                 df[ycol] = np.nan
         return df
 
-    # ----------------- fit / transform -----------------
     def fit(self, X: pd.DataFrame, y=None):
         df = X.copy()
         df = self._standardize_target(df)
@@ -392,12 +394,7 @@ class FullPipelineHomeCredit(BaseEstimator, TransformerMixin):
         return self.fit(X, y).transform(X)
 
 
-# ----------------- PREVIOUS APPLICATION AGGREGATES -----------------
 def make_prev_features(prev: pd.DataFrame) -> pd.DataFrame:
-    """
-    Essential aggregates from previous_application (leakage-safe: DAYS_DECISION <= 0).
-    Output: one row per SK_ID_CURR with PREV_-prefixed features.
-    """
     df = prev.copy()
     if "DAYS_DECISION" in df.columns:
         df = df[df["DAYS_DECISION"] <= 0]
@@ -415,36 +412,19 @@ def make_prev_features(prev: pd.DataFrame) -> pd.DataFrame:
     status_frac = status_counts.div(status_counts.sum(axis=1), axis=0)
 
     for status in ["Approved", "Refused"]:
-        if status in status_frac.columns:
-            agg[f"PREV_STATUS_{status}"] = status_frac[status]
-        else:
-            agg[f"PREV_STATUS_{status}"] = 0.0
+        agg[f"PREV_STATUS_{status}"] = (
+            status_frac[status] if status in status_frac.columns else 0.0
+        )
 
     return agg.reset_index()
 
 
-# ----------------- BUREAU AGGREGATES (MINIMAL) -----------------
 def make_bureau_features(bureau: pd.DataFrame) -> pd.DataFrame:
-    """
-    Minimal, leakage-safe Bureau features per SK_ID_CURR.
-    Returns 8 essentials:
-      - BUREAU_RECORDS_COUNT
-      - BUREAU_ACTIVE_SHARE
-      - BUREAU_CREDIT_SUM_SUM
-      - BUREAU_DEBT_SUM_TOTAL
-      - BUREAU_DEBT_TO_CREDIT_SUM
-      - BUREAU_DPD_MAX
-      - BUREAU_PROLONG_SUM
-      - BUREAU_DAYS_CREDIT_MAX
-    """
     df = bureau.copy()
-
-    # Replace sentinel
     for c in ["DAYS_CREDIT_ENDDATE", "DAYS_ENDDATE_FACT", "DAYS_CREDIT"]:
         if c in df.columns:
             df[c] = df[c].replace(365243, np.nan)
 
-    # Ensure needed columns exist with sensible defaults
     if "CREDIT_ACTIVE" not in df.columns:
         df["CREDIT_ACTIVE"] = ""
     if "AMT_CREDIT_SUM" not in df.columns:
@@ -461,7 +441,6 @@ def make_bureau_features(bureau: pd.DataFrame) -> pd.DataFrame:
     df["IS_ACTIVE"] = (df["CREDIT_ACTIVE"] == "Active").astype("int8")
 
     g = df.groupby("SK_ID_CURR", sort=False)
-
     out = pd.DataFrame(
         {
             "BUREAU_RECORDS_COUNT": g.size(),
@@ -474,19 +453,262 @@ def make_bureau_features(bureau: pd.DataFrame) -> pd.DataFrame:
         }
     )
 
-    # Ratios (safe)
     out["BUREAU_ACTIVE_SHARE"] = (
         out["BUREAU_ACTIVE_COUNT"] / out["BUREAU_RECORDS_COUNT"]
     ).replace([np.inf, np.nan], 0.0)
-
     out["BUREAU_DEBT_TO_CREDIT_SUM"] = (
         out["BUREAU_DEBT_SUM_TOTAL"] / out["BUREAU_CREDIT_SUM_SUM"]
     ).replace([np.inf, np.nan], 0.0)
 
-    # Risk fields: NA -> 0 is reasonable for counts and dpd
     out[["BUREAU_DPD_MAX", "BUREAU_PROLONG_SUM"]] = out[
         ["BUREAU_DPD_MAX", "BUREAU_PROLONG_SUM"]
     ].fillna(0)
-
     out = out.drop(columns=["BUREAU_ACTIVE_COUNT"]).reset_index()
     return out
+
+
+# ------------------------------------------------------------------
+# MERGE STEP FOR BUREAU (sklearn transformer)
+# ------------------------------------------------------------------
+
+
+class AddBureauFeatures(BaseEstimator, TransformerMixin):
+    """
+    Builds minimal BUREAU_* features once, then merges them by SK_ID_CURR.
+    Place BEFORE FullPipelineHomeCredit.
+    """
+
+    def __init__(self, bureau_df: pd.DataFrame, key: str = "SK_ID_CURR"):
+        self.bureau_df = bureau_df
+        self.key = key
+        self._feats = None
+
+    def fit(self, X: pd.DataFrame, y=None):
+        feats = make_bureau_features(self.bureau_df)
+        self._feats = feats.drop_duplicates(self.key)
+        return self
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        X = X.copy()
+        dup = [c for c in self._feats.columns if c != self.key and c in X.columns]
+        if dup:
+            X = X.drop(columns=dup)
+        return X.merge(self._feats, on=self.key, how="left", validate="m:1")
+
+
+# ------------------------------------------------------------------
+# UNIVERSAL ENCODER (OHE + OOF Smoothed Target Encoding + optional scaling)
+# ------------------------------------------------------------------
+
+
+class UniversalEncoder(BaseEstimator, TransformerMixin):
+    """
+    - One-hot encode low-card categoricals (<= low_card_max).
+    - OOF target-encode medium/high-card categoricals (smoothed).
+    - Pass numerics through.
+    - Optional StandardScaler across the final dense matrix.
+    """
+
+    def __init__(
+        self, low_card_max=10, smoothing=20.0, n_splits=5, random_state=42, scale=True
+    ):
+        self.low_card_max = int(low_card_max)
+        self.smoothing = float(smoothing)
+        self.n_splits = int(n_splits)
+        self.random_state = int(random_state)
+        self.scale = bool(scale)
+
+        self.low_ = []
+        self.high_ = []
+        self.ohe_ = None
+        self.te_maps_ = {}  # col -> (dict_map, global_mean)
+        self.scaler_ = None
+        self.feature_names_ = None
+        self.num_cols_ = None
+
+    def _prep(self, X: pd.DataFrame):
+        X = X.copy()
+        if "TARGET" in X.columns:
+            X = X.drop(columns=["TARGET"])
+        cats = [c for c in X.columns if X[c].dtype == "object"]
+        nums = [c for c in X.columns if c not in cats]
+        self.num_cols_ = nums
+        self.low_ = [c for c in cats if X[c].nunique(dropna=True) <= self.low_card_max]
+        self.high_ = [c for c in cats if c not in self.low_]
+        return X
+
+    def _fit_te_map(self, s: pd.Series, y: pd.Series):
+        s = s.fillna("__NA__")
+        g = float(y.mean())
+        stats = y.groupby(s).agg(["mean", "count"])
+        enc = (stats["count"] * stats["mean"] + self.smoothing * g) / (
+            stats["count"] + self.smoothing
+        )
+        return enc.to_dict(), g
+
+    def _apply_te(self, s: pd.Series, te_map: dict, g: float):
+        return s.fillna("__NA__").map(te_map).fillna(g).astype("float32")
+
+    def fit(self, X: pd.DataFrame, y=None):
+        if y is None:
+            raise ValueError("UniversalEncoder.fit requires y for target encoding.")
+        X = self._prep(X)
+
+        # Fit OHE for low-card
+        if self.low_:
+            self.ohe_ = OneHotEncoder(handle_unknown="ignore", sparse=False)
+            self.ohe_.fit(X[self.low_])
+
+        # TE maps for inference (full-train)
+        self.te_maps_.clear()
+        for c in self.high_:
+            self.te_maps_[c] = self._fit_te_map(X[c], y)
+
+        # Feature names (order)
+        ohe_names = (
+            self.ohe_.get_feature_names_out(self.low_).tolist() if self.ohe_ else []
+        )
+        te_names = [f"{c}__te" for c in self.high_]
+        self.feature_names_ = self.num_cols_ + ohe_names + te_names
+
+        # Fit scaler on OOF-transformed training matrix (leakage-safe)
+        if self.scale:
+            Z = self._transform_oof_train(X, y)
+            self.scaler_ = StandardScaler()
+            self.scaler_.fit(Z.values)
+
+        return self
+
+    def _transform_oof_train(self, X: pd.DataFrame, y: pd.Series) -> pd.DataFrame:
+        # Numerics
+        num_df = (
+            X[self.num_cols_].astype("float32")
+            if self.num_cols_
+            else pd.DataFrame(index=X.index)
+        )
+
+        # OHE
+        ohe_df = pd.DataFrame(index=X.index)
+        if self.ohe_:
+            ohe_vals = self.ohe_.transform(X[self.low_])
+            ohe_df = pd.DataFrame(
+                ohe_vals,
+                index=X.index,
+                columns=self.ohe_.get_feature_names_out(self.low_),
+            )
+
+        # OOF Target Encoding
+        te_df = pd.DataFrame(index=X.index)
+        if self.high_:
+            kf = StratifiedKFold(
+                n_splits=self.n_splits, shuffle=True, random_state=self.random_state
+            )
+            fold_cols = {
+                c: pd.Series(index=X.index, dtype="float32") for c in self.high_
+            }
+            for tr, va in kf.split(X, y):
+                Xtr, ytr = X.iloc[tr], y.iloc[tr]
+                Xva = X.iloc[va]
+                for c in self.high_:
+                    m, g = self._fit_te_map(Xtr[c], ytr)
+                    fold_cols[c].iloc[va] = self._apply_te(Xva[c], m, g).values
+            for c in self.high_:
+                te_df[f"{c}__te"] = fold_cols[c]
+
+        Z = pd.concat([num_df, ohe_df, te_df], axis=1)
+        Z = Z[self.feature_names_] if self.feature_names_ else Z
+        return Z
+
+    def fit_transform(self, X: pd.DataFrame, y=None) -> pd.DataFrame:
+        if y is None:
+            raise ValueError("UniversalEncoder.fit_transform requires y.")
+        X = self._prep(X)
+        Z = self._transform_oof_train(X, y)
+        if self.scale:
+            if self.scaler_ is None:
+                self.scaler_ = StandardScaler()
+                self.scaler_.fit(Z.values)
+            Z[:] = self.scaler_.transform(Z.values)
+        return Z
+
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        X = X.copy()
+        if "TARGET" in X.columns:
+            X = X.drop(columns=["TARGET"])
+        # Numerics
+        num_df = (
+            X[self.num_cols_].astype("float32")
+            if self.num_cols_
+            else pd.DataFrame(index=X.index)
+        )
+
+        # OHE
+        ohe_df = pd.DataFrame(index=X.index)
+        if self.ohe_:
+            ohe_vals = self.ohe_.transform(X[self.low_])
+            ohe_df = pd.DataFrame(
+                ohe_vals,
+                index=X.index,
+                columns=self.ohe_.get_feature_names_out(self.low_),
+            )
+
+        # TE with full-train maps (inference)
+        te_df = pd.DataFrame(index=X.index)
+        for c in self.high_:
+            m, g = self.te_maps_[c]
+            te_df[f"{c}__te"] = self._apply_te(X[c], m, g)
+
+        Z = pd.concat([num_df, ohe_df, te_df], axis=1)
+        Z = Z.reindex(columns=self.feature_names_, fill_value=0.0)
+        if self.scale and self.scaler_ is not None:
+            Z[:] = self.scaler_.transform(Z.values)
+        return Z
+
+
+# ------------------------------------------------------------------
+# PIPELINE FACTORY (toggle scaling ON/OFF here)
+# ------------------------------------------------------------------
+
+
+def full_pipeline(
+    model,
+    bureau_df: pd.DataFrame | None = None,
+    scale: bool = True,
+    low_card_max: int = 10,
+    smoothing: float = 20.0,
+    n_splits: int = 5,
+    random_state: int = 42,
+) -> Pipeline:
+    """
+    Create one pipeline for ANY model with a single scaling switch.
+
+    Args:
+        model: Your estimator (e.g., LogisticRegression(), LGBMClassifier(), XGBClassifier(), CatBoostClassifier(), etc.).
+        bureau_df: Raw bureau table to build & merge minimal BUREAU_* features. If None, skip.
+        scale: If True, apply StandardScaler after encoding (good for linear/SVM; harmless for trees).
+        low_card_max: Threshold for one-hot vs target-encoding split.
+        smoothing: Target-encoding smoothing strength.
+        n_splits: Folds for OOF target encoding.
+        random_state: CV split seed.
+
+    Returns:
+        sklearn.Pipeline ready to fit/predict.
+    """
+    steps = []
+    if bureau_df is not None:
+        steps.append(("add_bureau", AddBureauFeatures(bureau_df=bureau_df)))
+    steps.append(("full", FullPipelineHomeCredit()))
+    steps.append(
+        (
+            "enc",
+            UniversalEncoder(
+                low_card_max=low_card_max,
+                smoothing=smoothing,
+                n_splits=n_splits,
+                random_state=random_state,
+                scale=scale,
+            ),
+        )
+    )
+    steps.append(("model", model))
+    return Pipeline(steps=steps)
