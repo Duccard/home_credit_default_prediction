@@ -12,7 +12,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 
 # -------- Minimal, clone-safe cleaner (no constructor param mutation) --------
-class MinimalSafeCleaner(BaseEstimator, TransformerMixin):
+class FullPipelineCleaner(BaseEstimator, TransformerMixin):
     """
     Lightweight, clone-safe preprocessing to avoid leakage & schema drift:
       - Standardize target name if present (APP_TARGET -> TARGET)
@@ -202,7 +202,7 @@ def full_pipeline(model) -> Pipeline:
         steps=[
             (
                 "clean",
-                MinimalSafeCleaner(
+                FullPipelineCleaner(
                     drop_days_raw=True,
                     make_missing_flags=True,
                     min_missing_rate=0.0,
