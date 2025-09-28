@@ -1,0 +1,15 @@
+{
+  "members": [
+    "xgb",
+    "lgbm",
+    "cat"
+  ],
+  "weights": [
+    0.5,
+    0.1,
+    0.4
+  ],
+  "trained_on": "X_train (full)",
+  "threshold": 0.155,
+  "notes": "Final soft-vote ensemble trained on full train set."
+}

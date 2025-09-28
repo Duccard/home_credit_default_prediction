@@ -53,6 +53,87 @@ def cv_permutation_importance(pipe, X, y, n_splits=5, n_repeats=5, random_state=
     return agg
 
 
+import numpy as np
+import pandas as pd
+from sklearn.inspection import permutation_importance
+from sklearn.model_selection import StratifiedKFold
+
+
+def fast_cv_permutation_importance(
+    estimator,
+    X,
+    y,
+    cv=5,
+    scoring="roc_auc",
+    n_repeats=5,
+    random_state=42,
+    n_jobs=-1,
+) -> pd.DataFrame:
+    """
+    Compute permutation importances across cross-validation folds efficiently.
+    The estimator is fitted once per fold, and permutation importance is averaged.
+
+    Parameters
+    ----------
+    estimator : sklearn estimator (pipeline or model)
+        Model with fit/predict methods.
+    X : pd.DataFrame or np.ndarray
+        Feature matrix.
+    y : pd.Series or np.ndarray
+        Target vector.
+    cv : int, default=5
+        Number of stratified folds.
+    scoring : str or callable, default="roc_auc"
+        Metric for evaluating importance.
+    n_repeats : int, default=5
+        Number of shuffles per feature.
+    random_state : int, default=42
+        Random seed for reproducibility.
+    n_jobs : int, default=-1
+        Parallel jobs for permutation_importance.
+
+    Returns
+    -------
+    pd.DataFrame
+        DataFrame with mean importance and std across folds, sorted descending.
+    """
+    skf = StratifiedKFold(n_splits=cv, shuffle=True, random_state=random_state)
+    all_importances = []
+
+    for fold, (train_idx, test_idx) in enumerate(skf.split(X, y), 1):
+        X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
+        y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
+
+        # fit once per fold
+        estimator.fit(X_train, y_train)
+        r = permutation_importance(
+            estimator,
+            X_test,
+            y_test,
+            scoring=scoring,
+            n_repeats=n_repeats,
+            random_state=random_state,
+            n_jobs=n_jobs,
+        )
+        df_fold = pd.DataFrame(
+            {
+                "feature": X.columns,
+                "importance": r.importances_mean,
+                "fold": fold,
+            }
+        )
+        all_importances.append(df_fold)
+
+    imp = pd.concat(all_importances, ignore_index=True)
+    summary = (
+        imp.groupby("feature")["importance"]
+        .agg(["mean", "std"])
+        .sort_values("mean", ascending=False)
+        .reset_index()
+    )
+    return summary
+
+
 import matplotlib.pyplot as plt
 
 

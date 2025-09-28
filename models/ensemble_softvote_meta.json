@@ -12,5 +12,7 @@
   "cv_auc_mean": 0.7757137688312641,
   "cv_auc_std": 0.006743781185767593,
   "cv_splits": 3,
-  "scoring": "roc_auc"
+  "scoring": "roc_auc",
+  "best_threshold_cv": 0.155,
+  "best_f1_cv": 0.32237341233094663
 }
