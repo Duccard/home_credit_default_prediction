@@ -137,28 +137,56 @@ def fast_cv_permutation_importance(
 import matplotlib.pyplot as plt
 
 
-def plot_cv_permutation_importance(df_imp, top_n=25):
-    top = df_imp.head(top_n)[::-1]
-    fig, ax = plt.subplots(figsize=(8, 0.35 * top_n + 1))
-    cmap = plt.cm.get_cmap("viridis_r", top_n)
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 
-    bars = ax.barh(
-        top["feature"], top["importance"], xerr=top["std"], color=cmap(range(top_n))
-    )
 
-    # annotate each bar with mean ± std
-    for i, (imp, std) in enumerate(zip(top["importance"], top["std"])):
-        ax.text(
-            imp + std + 0.001,  # place text a bit to the right of error bar
-            i,
-            f"{imp:.3f} ± {std:.3f}",
-            va="center",
-            fontsize=8,
+def plot_cv_permutation_importance(df_imp, top_n=25, title=None):
+    df = df_imp.copy()
+
+    # --- Normalize column names ---
+    colmap = {}
+    if "importance" not in df.columns and "mean" in df.columns:
+        colmap["mean"] = "importance"
+    if "importances_mean" in df.columns:
+        colmap["importances_mean"] = "importance"
+    if "features" in df.columns and "feature" not in df.columns:
+        colmap["features"] = "feature"
+
+    # If feature is index, move it to a column
+    if "feature" not in df.columns and df.index.dtype == "O":
+        df = df.reset_index().rename(columns={df.columns[0]: "feature"})
+    df = df.rename(columns=colmap)
+
+    # Safety: required cols
+    if "feature" not in df.columns or "importance" not in df.columns:
+        raise KeyError(
+            "Input must have columns ['feature', 'importance'] "
+            "(or provide 'mean'/'importances_mean' to be auto-mapped)."
         )
+
+    # Sort, trim, reverse for top-at-top plotting
+    top = df.sort_values("importance", ascending=False).head(top_n).iloc[::-1]
+
+    # Plot
+    fig, ax = plt.subplots(figsize=(8, 0.35 * len(top) + 1))
+    cmap = plt.cm.get_cmap("viridis_r", len(top))
+    ax.barh(top["feature"], top["importance"], color=cmap(range(len(top))))
+
+    # Annotate bars with mean values
+    for i, imp in enumerate(top["importance"]):
+        ax.text(imp + 1e-6, i, f"{imp:.3f}", va="center", fontsize=8)
 
     ax.set_xlabel("Permutation importance (Δ AUC)")
     ax.set_ylabel("Feature")
-    ax.set_title(f"Permutation importance (CV mean, top {top_n})", weight="bold")
+    ax.set_title(
+        title or f"Permutation importance (CV mean, top {len(top)})", weight="bold"
+    )
     ax.grid(axis="x", alpha=0.2)
+
+    # Remove top/right spines
+    ax.spines[["top", "right"]].set_visible(False)
+
     plt.tight_layout()
     return fig, ax
