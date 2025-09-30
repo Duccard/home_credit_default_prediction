@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 # -------- Config (env-overridable) --------
-MODEL_PATH = os.getenv("MODEL_PATH", "models/ensemble_stacking_pipeline.pkl")
+MODEL_PATH = os.getenv("MODEL_PATH", "models/final_ensemble_softvote_pipeline")
 THRESHOLD = float(os.getenv("THRESHOLD", "0.15"))
 POS_LABEL_ENV = os.getenv("POS_LABEL", None)  # e.g., "1" or "bad"
 

@@ -1,12 +1,5 @@
 {
-  "learning_rate": 0.012258386892562145,
+  "weight_mode": "spw",
   "n_estimators": 1000,
-  "num_leaves": 24,
-  "max_depth": 8,
-  "min_child_samples": 176,
-  "subsample": 0.9320145056546305,
-  "colsample_bytree": 0.7738947031239697,
-  "reg_alpha": 3.390468085609979,
-  "reg_lambda": 3.6006955585568052,
-  "weight_mode": "none"
+  "learning_rate": 0.008272452328597234
 }

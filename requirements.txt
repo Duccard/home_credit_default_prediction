@@ -12,3 +12,7 @@ lightgbm
 catboost
 ipykernel
 jupyter
+fastapi
+uvicorn[standard]
+joblib
+pydantic

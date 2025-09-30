@@ -34,22 +34,30 @@ from selected_pipeline import (
 
 
 # ===== Helper to pick pipeline (kept) =====
-def make_pipeline_for(model, mode, selected_features=None):
+def make_pipeline_for(model, mode="full", selected_features=None):
     """
-    Selects and returns the appropriate sklearn pipeline (full or selected features).
-    Assumes `selected_features_pipeline` and `full_pipeline` functions are defined
-    and available in the scope where this function is called.
+    Constructs a feature engineering and modeling pipeline based on the specified mode.
+    (full_pipeline and selected_features_pipeline must be defined elsewhere)
     """
-    if mode == "selected":
-        if selected_features is None:
-            raise ValueError("selected_features must be provided for mode='selected'")
-        # Assuming selected_features_pipeline is available globally or imported
-        return selected_features_pipeline(model, tuple(selected_features))
-    elif mode == "full":
-        # Assuming full_pipeline is available globally or imported
+    # Defensive programming: strip whitespace and lower-case the mode to prevent errors
+    if isinstance(mode, str):
+        mode_clean = mode.strip().lower()
+    else:
+        # If mode isn't even a string, use an invalid value to trigger the error
+        # or a safe default like "invalid"
+        mode_clean = "invalid"
+
+    if mode_clean == "selected":
+        # Assumes selected_features_pipeline is available in scope
+        return selected_features_pipeline(model, selected_features)
+    elif mode_clean == "full":
+        # Assumes full_pipeline is available in scope
         return full_pipeline(model)
     else:
-        raise ValueError("mode must be 'selected' or 'full'")
+        # This is the line that was being hit with an unexpected value!
+        raise ValueError(
+            f"mode must be 'selected' or 'full', but received: '{mode}' ({type(mode).__name__})"
+        )
 
 
 # ===== Simple evaluator (kept) =====
@@ -178,6 +186,9 @@ def build_model_zoo():
 
 
 # ---------- main optuna tuner (MODIFIED to use make_pipeline_for) ----------
+
+
+# ---------- main optuna tuner (MODIFIED to use make_pipeline_for) ----------
 def tune_with_optuna(
     X,
     y,
@@ -191,8 +202,6 @@ def tune_with_optuna(
     n_jobs=-1,
     model_name=None,
     results_store=None,
-    # NOTE: make_pipeline_for must be passed or available in scope.
-    # For a clean module, we assume it's imported or passed/available.
     pipeline_selector=None,
 ):
     """
@@ -201,18 +210,14 @@ def tune_with_optuna(
     *Assumes pipeline_selector is set to make_pipeline_for*
     """
     # For module encapsulation, define an alias/fallback for the external function
-    # In a real project, this would be handled by:
-    # from model_helpers import make_pipeline_for as pipe_selector_func
-    # For this response, we'll assume the caller passes or defines it.
     if pipeline_selector is None:
-        # Fallback to the unified function name for demonstration
         pipe_selector_func = make_pipeline_for
     else:
         pipe_selector_func = pipeline_selector
 
     # ---- subsample once (or not) ----
-    # NOTE: stratified_subsample must be available in the execution environment
     if subsample_frac < 1.0:
+        # NOTE: stratified_subsample must be available in the execution environment
         X_small, y_small = stratified_subsample(
             X, y, frac=subsample_frac, random_state=random_state
         )
@@ -228,37 +233,61 @@ def tune_with_optuna(
 
     # ---- define objective ----
     def objective(trial: optuna.Trial):
-        # ... (Model construction logic remains the same, but uses pipe_selector_func below) ...
+
+        # 1. Define Model Search Space based on model_type
         if model_type == "lgbm":
+            # Imports moved inside for local use
             from lightgbm import LGBMClassifier
 
-            # ... (LGBM hyperparameter suggestion and setup) ...
-            # Placeholder for brevity: clf is defined here...
-            extra = {"verbosity": -1}  # simplified for display
+            # Suggestion logic for LGBM
+            extra = {"verbosity": -1}
             weight_mode = trial.suggest_categorical(
                 "weight_mode", ["none", "spw", "is_unbalance"]
             )
-            # ... (Rest of LGBM logic) ...
+
+            # Simplified for structure: actual params would be set here
+            params = {
+                "n_estimators": trial.suggest_int("n_estimators", 100, 1000, step=100),
+                "learning_rate": trial.suggest_loguniform("learning_rate", 1e-3, 0.1),
+                # ... other LGBM suggestions ...
+            }
             clf = LGBMClassifier(
-                objective="binary", random_state=random_state, n_jobs=n_jobs, **extra
+                objective="binary",
+                random_state=random_state,
+                n_jobs=n_jobs,
+                **params,
+                **extra,
             )
 
         elif model_type == "xgb":
             from xgboost import XGBClassifier
 
-            # ... (XGB hyperparameter suggestion and setup) ...
+            # Simplified for structure: actual params would be set here
+            params = {
+                "max_depth": trial.suggest_int("max_depth", 3, 10),
+                "learning_rate": trial.suggest_loguniform("learning_rate", 1e-3, 0.1),
+                # ... other XGB suggestions ...
+            }
             clf = XGBClassifier(
-                objective="binary:logistic", random_state=random_state, n_jobs=n_jobs
+                objective="binary:logistic",
+                random_state=random_state,
+                n_jobs=n_jobs,
+                **params,
             )
 
         elif model_type == "cat":
             from catboost import CatBoostClassifier
 
-            # ... (Cat hyperparameter suggestion and setup) ...
-            clf = CatBoostClassifier(random_seed=random_state, verbose=0)
+            # Simplified for structure: actual params would be set here
+            params = {
+                "depth": trial.suggest_int("depth", 4, 10),
+                "learning_rate": trial.suggest_loguniform("learning_rate", 1e-3, 0.1),
+                # ... other CatBoost suggestions ...
+            }
+            clf = CatBoostClassifier(random_seed=random_state, verbose=0, **params)
 
         elif model_type == "logreg":
-            # ... (LogReg hyperparameter suggestion and setup) ...
+            # LogReg hyperparameter suggestion
             solver = trial.suggest_categorical("solver", ["liblinear", "saga"])
             penalty = trial.suggest_categorical("penalty", ["l1", "l2"])
             C = trial.suggest_float("C", 1e-3, 100.0, log=True)
@@ -278,10 +307,14 @@ def tune_with_optuna(
                 "model_type must be one of: 'lgbm', 'xgb', 'cat', 'logreg'"
             )
 
-        # build chosen pipeline using the unified selector
-        pipe = pipe_selector_func(pipeline_mode, clf, selected_features)  # <-- CHANGED
+        # 2. Build Pipeline (Corrected for ValueError)
+        pipe = pipe_selector_func(
+            model=clf,
+            mode=pipeline_mode,  # Uses the correct keyword 'mode'
+            selected_features=selected_features,
+        )
 
-        # CV AUC
+        # 3. CV AUC Evaluation
         cv = StratifiedKFold(
             n_splits=cv_splits, shuffle=True, random_state=random_state
         )
@@ -294,42 +327,48 @@ def tune_with_optuna(
     study = optuna.create_study(direction="maximize")
     study.optimize(objective, n_trials=n_trials, show_progress_bar=False)
 
-    # ---- reconstruct best model and fit on the subsample for quick use ----
-    # ... (Reconstruction logic remains the same, setting clf_best) ...
+    # ---- reconstruct best model and fit on the subsample ----
     best_params = study.best_params.copy()
 
-    # ... (Reconstruction logic for clf_best based on model_type) ...
-    # Placeholder for brevity: assuming clf_best is defined here...
-
+    # Reconstruction logic for clf_best based on model_type
     if model_type == "lgbm":
         from lightgbm import LGBMClassifier
 
+        # Remove Optuna specific parameters like 'weight_mode' before passing to LGBM
         weight_mode = best_params.pop("weight_mode", "none")
         extra = {"verbosity": -1}
-        # ... (LGBM reconstruction logic) ...
         clf_best = LGBMClassifier(
-            objective="binary", random_state=random_state, n_jobs=n_jobs
+            objective="binary",
+            random_state=random_state,
+            n_jobs=n_jobs,
+            **best_params,
+            **extra,
         )
     elif model_type == "xgb":
         from xgboost import XGBClassifier
 
-        # ... (XGB reconstruction logic) ...
         clf_best = XGBClassifier(
-            objective="binary:logistic", random_state=random_state, n_jobs=n_jobs
+            objective="binary:logistic",
+            random_state=random_state,
+            n_jobs=n_jobs,
+            **best_params,
         )
     elif model_type == "cat":
         from catboost import CatBoostClassifier
 
-        # ... (Cat reconstruction logic) ...
-        clf_best = CatBoostClassifier(random_seed=random_state, verbose=0)
+        clf_best = CatBoostClassifier(
+            random_seed=random_state, verbose=0, **best_params
+        )
     else:  # logreg
         clf_best = LogisticRegression(
             random_state=random_state, max_iter=2000, **best_params
         )
 
+    # 🌟 FINAL FIX: Correct the argument order for pipe_selector_func
+    # pipe_selector_func expects: (model, mode, selected_features)
     best_pipe = pipe_selector_func(
-        pipeline_mode, clf_best, selected_features
-    )  # <-- CHANGED
+        model=clf_best, mode=pipeline_mode, selected_features=selected_features
+    )
     best_pipe.fit(X_small, y_small)
 
     out = {
