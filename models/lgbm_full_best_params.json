@@ -1,13 +1,12 @@
 {
-  "learning_rate": 0.010010976826708998,
-  "n_estimators": 700,
-  "num_leaves": 32,
-  "max_depth": 12,
-  "min_child_samples": 104,
-  "subsample": 0.6240654705431532,
-  "colsample_bytree": 0.7140972908128662,
-  "reg_alpha": 0.7526347792800315,
-  "reg_lambda": 0.16879011353976178,
-  "weight_mode": "spw",
-  "scale_pos_weight": 5.767440956211069
+  "learning_rate": 0.012258386892562145,
+  "n_estimators": 1000,
+  "num_leaves": 24,
+  "max_depth": 8,
+  "min_child_samples": 176,
+  "subsample": 0.9320145056546305,
+  "colsample_bytree": 0.7738947031239697,
+  "reg_alpha": 3.390468085609979,
+  "reg_lambda": 3.6006955585568052,
+  "weight_mode": "none"
 }

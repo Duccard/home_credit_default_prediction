@@ -1,9 +1,9 @@
 {
-  "learning_rate": 0.02972145533855748,
-  "iterations": 900,
-  "depth": 7,
-  "l2_leaf_reg": 6.302591036920983,
-  "subsample": 0.6267237990392461,
-  "rsm": 0.7866747837656938,
+  "learning_rate": 0.02615915857422758,
+  "iterations": 600,
+  "depth": 8,
+  "l2_leaf_reg": 9.681817821786348,
+  "subsample": 0.6984345224551841,
+  "rsm": 0.9087041588921982,
   "weight_mode": "none"
 }

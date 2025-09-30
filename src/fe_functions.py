@@ -190,3 +190,77 @@ def plot_cv_permutation_importance(df_imp, top_n=25, title=None):
 
     plt.tight_layout()
     return fig, ax
+
+
+import numpy as np
+import pandas as pd
+
+
+def get_topk_features(
+    df_imp: pd.DataFrame,
+    k: int = 70,
+    use_abs: bool = False,
+    feature_col_candidates=("feature", "features"),
+    importance_col_candidates=(
+        "importance",
+        "importances_mean",
+        "mean",
+        "weight",
+        "value",
+    ),
+) -> tuple:
+    """
+    Return Top-K feature names as a tuple, robust to different column names.
+
+    Parameters
+    ----------
+    df_imp : DataFrame with at least a feature column and an importance-like column.
+    k : how many to return (clips to available rows).
+    use_abs : rank by absolute importance if True.
+    feature_col_candidates : ordered candidates for the feature column.
+    importance_col_candidates : ordered candidates for the importance column.
+
+    Returns
+    -------
+    TOPK : tuple[str] of feature names (sklearn clone-safe)
+    dfi  : normalized DataFrame with columns ['feature','importance',('abs_importance' if use_abs)]
+    """
+    dfi = df_imp.copy()
+
+    # ---- locate columns ----
+    feat_col = next((c for c in feature_col_candidates if c in dfi.columns), None)
+    if feat_col is None:
+        # if features were the index, rescue them
+        dfi = dfi.reset_index().rename(columns={"index": "feature"})
+        feat_col = "feature"
+
+    imp_col_src = next((c for c in importance_col_candidates if c in dfi.columns), None)
+    if imp_col_src is None:
+        raise KeyError(
+            f"No importance-like column found. Tried {importance_col_candidates}. "
+            f"Available: {list(dfi.columns)}"
+        )
+
+    # ---- normalize columns ----
+    dfi = dfi.rename(columns={feat_col: "feature", imp_col_src: "importance"})
+    # keep only relevant cols if present
+    keep = ["feature", "importance"] + [c for c in ("std",) if c in dfi.columns]
+    dfi = dfi[keep]
+
+    # ---- clean & rank ----
+    dfi = dfi.replace([np.inf, -np.inf], np.nan).dropna(subset=["importance"])
+    if use_abs:
+        dfi["abs_importance"] = dfi["importance"].abs()
+        rank_col = "abs_importance"
+    else:
+        rank_col = "importance"
+
+    # in case of duplicate feature rows, keep the best-ranked
+    dfi = dfi.sort_values(rank_col, ascending=False).drop_duplicates(
+        "feature", keep="first"
+    )
+
+    # ---- extract Top-K ----
+    k = min(k, len(dfi))
+    topk = dfi.head(k)["feature"].tolist()
+    return tuple(topk), dfi
