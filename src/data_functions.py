@@ -148,3 +148,39 @@ def inspect_table(df: pd.DataFrame, name: str, key_cols=None, n=5):
                 print(f"{key} is unique (good primary key)\n")
             else:
                 print(f"{key} is NOT unique\n")
+
+
+def inspect_columns(df: pd.DataFrame, name: str = "df", top_missing: int = 20):
+    print(f"\n{'='*16} COLUMNS — {name} {'='*16}\n")
+
+    for i, col in enumerate(df.columns, start=1):
+        print(f"{i}. {col}")
+    print(f"\nTotal number of columns: {len(df.columns)}")
+
+    prefixes = ["APP_", "PREV_", "POS_", "CCB_", "INS_", "BUREAU_", "BB_"]
+
+    print("\nBlock counts:")
+    for p in prefixes:
+        cnt = sum(c.startswith(p) for c in df.columns if c != "TARGET")
+        print(f"  {p:<8} {cnt}")
+
+    print("\nDtype summary:")
+    print(df.drop(columns=["TARGET"], errors="ignore").dtypes.value_counts())
+
+    print(f"\nTop {top_missing} columns by missing value %:")
+    missing = (
+        df.drop(columns=["TARGET"], errors="ignore").isnull().mean() * 100
+    ).sort_values(ascending=False)
+    print(missing.head(top_missing))
+
+
+def prefix_application_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Add APP_ prefix to all columns that don't already belong
+    to other feature blocks (PREV_, POS_, CCB_, INS_, BUREAU_, BB_).
+    """
+    block_prefixes = ("PREV_", "POS_", "CCB_", "INS_", "BUREAU_", "BB_")
+    renamed = {
+        col: f"APP_{col}" for col in df.columns if not col.startswith(block_prefixes)
+    }
+    return df.rename(columns=renamed)

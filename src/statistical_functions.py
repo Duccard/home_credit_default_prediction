@@ -10,20 +10,17 @@ import statsmodels.api as sm
 import statsmodels.formula.api as smf
 
 # analysis_script.py
-import pandas as pd
-
-# ... (imports + helpers) ...
 
 
 def main(data_path: str):
-    Xy_df_clean = pd.read_parquet(data_path)  # or read_csv(...)
-    global df
-    df = Xy_df_clean.copy()
-    H1_income()
-    H2_age()
-    H3_prev_status()
-    H4_bureau_debt()
-    H5_ext_sources()
+    data_df = pd.read_parquet(data_path)  # Load data into local variable data_df
+
+    # Pass data_df to all analysis functions
+    H1_income(data_df)
+    H2_age(data_df)
+    H3_prev_status(data_df)
+    H4_bureau_debt(data_df)
+    H5_ext_sources(data_df)
 
 
 if __name__ == "__main__":
@@ -94,12 +91,13 @@ def two_proportion_test(success_a, n_a, success_b, n_b):
     return stat, p, (diff_lo, diff_hi)
 
 
-# --- NEW: mean ± 95% CI plot (viridis, robust across seaborn versions) ---
-def plot_mean_ci_by_target(var_name, log_scale=False):
+# --- NEW: mean ± 95% CI plot (MODIFIED to accept data_df) ---
+def plot_mean_ci_by_target(data_df, var_name, log_scale=False):
     colors = sns.color_palette("viridis", 2)
     rows = []
     for t in [0, 1]:
-        s = df.loc[df["TARGET"] == t, var_name].dropna()
+        # Use data_df instead of global df
+        s = data_df.loc[data_df["TARGET"] == t, var_name].dropna()
         n = len(s)
         mean = s.mean() if n else np.nan
         se = s.sem() if n > 1 else np.nan
@@ -124,7 +122,7 @@ def plot_mean_ci_by_target(var_name, log_scale=False):
     plt.show()
 
 
-def decide_test(x0, x1, var_name, log_scale=False):
+def decide_test(data_df, x0, x1, var_name, log_scale=False):
     # Assumption checks
     s0, s1 = safe_sample(x0), safe_sample(x1)
     sh0 = stats.shapiro(s0) if len(s0) >= 3 else None
@@ -164,59 +162,64 @@ def decide_test(x0, x1, var_name, log_scale=False):
             f"  95% CI (mean diff: default - non-default): [{ci[0]:.4g}, {ci[1]:.4g}]"
         )
 
-    # === CI plot instead of boxplot ===
-    plot_mean_ci_by_target(var_name, log_scale=log_scale)
+    # === CI plot instead of boxplot (Pass data_df) ===
+    plot_mean_ci_by_target(data_df, var_name, log_scale=log_scale)
 
 
-# ========= H1. Income & Default Risk =========
-def H1_income():
+# ========= H1. Income & Default Risk (MODIFIED) =========
+def H1_income(data_df):
     var = "APP_AMT_INCOME_TOTAL"
-    x0 = df.loc[df["TARGET"] == 0, var]
-    x1 = df.loc[df["TARGET"] == 1, var]
-    decide_test(x0, x1, var, log_scale=True)
+    x0 = data_df.loc[data_df["TARGET"] == 0, var]
+    x1 = data_df.loc[data_df["TARGET"] == 1, var]
+    decide_test(data_df, x0, x1, var, log_scale=True)
 
 
-# ========= H2. Age & Default Risk =========
-def H2_age():
+# ========= H2. Age & Default Risk (MODIFIED) =========
+def H2_age(data_df):
     var = "APP_DAYS_BIRTH_YEARS"
-    x0 = df.loc[df["TARGET"] == 0, var]
-    x1 = df.loc[df["TARGET"] == 1, var]
-    decide_test(x0, x1, var, log_scale=False)
+    x0 = data_df.loc[data_df["TARGET"] == 0, var]
+    x1 = data_df.loc[data_df["TARGET"] == 1, var]
+    decide_test(data_df, x0, x1, var, log_scale=False)
 
-    model = smf.logit("TARGET ~ APP_DAYS_BIRTH_YEARS", data=df).fit(disp=False)
+    # Use data_df
+    model = smf.logit("TARGET ~ APP_DAYS_BIRTH_YEARS", data=data_df).fit(disp=False)
     OR = np.exp(model.params)
     CI = np.exp(model.conf_int())
     print("\nLogit (Age → TARGET) ORs:")
     print(pd.DataFrame({"OR": OR, "CI_low": CI[0], "CI_high": CI[1]}))
 
 
-# ========= H3. Loan History & Default Risk =========
-def H3_prev_status():
+# ========= H3. Loan History & Default Risk (MODIFIED) =========
+def H3_prev_status(data_df):
     colors = sns.color_palette("viridis", 2)
-    cols = [c for c in df.columns if c.startswith("PREV_NAME_CONTRACT_STATUS_")]
+    # Use data_df
+    cols = [c for c in data_df.columns if c.startswith("PREV_NAME_CONTRACT_STATUS_")]
     if not cols:
         print("No previous contract status dummies present.")
         return
 
-    status_series = pd.Series("None", index=df.index)
+    status_series = pd.Series("None", index=data_df.index)
     for c in cols:
+        # Use data_df
         status_series = np.where(
-            df[c] == 1, c.replace("PREV_NAME_CONTRACT_STATUS_", ""), status_series
+            data_df[c] == 1, c.replace("PREV_NAME_CONTRACT_STATUS_", ""), status_series
         )
-    status_series = pd.Series(status_series, index=df.index)
+    status_series = pd.Series(status_series, index=data_df.index)
 
-    tab = pd.crosstab(status_series, df["TARGET"])
+    # Use data_df
+    tab = pd.crosstab(status_series, data_df["TARGET"])
     chi2, p, dof, _ = stats.chi2_contingency(tab)
     print("\n[H3] Chi-square: Loan history status vs TARGET")
     print(tab)
     print(f"chi2={chi2:.4g}, dof={dof}, p={p:.4g}, Cramér's V={cramers_v(tab):.3f}")
 
     # Focus: Refused vs Others (proportion + Wilson CI bars)
-    if "PREV_NAME_CONTRACT_STATUS_Refused" in df.columns:
-        refused = df["PREV_NAME_CONTRACT_STATUS_Refused"] == 1
+    if "PREV_NAME_CONTRACT_STATUS_Refused" in data_df.columns:
+        # Use data_df
+        refused = data_df["PREV_NAME_CONTRACT_STATUS_Refused"] == 1
         n_ref, n_non = refused.sum(), (~refused).sum()
-        succ_ref = df.loc[refused, "TARGET"].sum()
-        succ_non = df.loc[~refused, "TARGET"].sum()
+        succ_ref = data_df.loc[refused, "TARGET"].sum()
+        succ_non = data_df.loc[~refused, "TARGET"].sum()
         z, p2, ci = two_proportion_test(succ_ref, n_ref, succ_non, n_non)
         print(f"\nTwo-proportion z-test (Refused vs. others) on default rate:")
         print(f"  z={z:.4g}, p={p2:.4g}, 95% CI(diff)≈[{ci[0]:.4f}, {ci[1]:.4f}]")
@@ -234,34 +237,66 @@ def H3_prev_status():
         )
         bar_colors = [colors[0], colors[1]]
         ax.bar(cats, props, yerr=yerr, capsize=6, color=bar_colors)
-        ax.set_ylim(0, 1)
+
+        # === ANNOTATIONS AND Y-AXIS ZOOM ===
+        ax.set_ylim(0, 0.4)  # Zoom y-axis from 0 to 0.4
+
+        # Add annotations for Refused bar
+        ax.text(
+            x=0,
+            y=hi_ref + 0.01,  # Position slightly above the error bar
+            s=f"n={n_ref}\n{p_ref:.2%}",  # Format text as sample size and percentage
+            ha="center",
+            va="bottom",
+            fontsize=10,
+        )
+
+        # Add annotations for Others bar
+        ax.text(
+            x=1,
+            y=hi_non + 0.01,
+            s=f"n={n_non}\n{p_non:.2%}",
+            ha="center",
+            va="bottom",
+            fontsize=10,
+        )
+        # ==================================
+
         ax.set_title("Default rate by previous status (Wilson 95% CI)")
         ax.set_ylabel("Proportion default")
         plt.show()
 
 
-# ========= H4. Credit Bureau Debt Burden =========
-def H4_bureau_debt():
+# ========= H4. Credit Bureau Debt Burden (MODIFIED) =========
+def H4_bureau_debt(data_df):
     debt = "BUREAU_AMT_CREDIT_SUM_DEBT_MEAN"
     active = "BUREAU_CREDIT_ACTIVE_Active"
 
+    # Use data_df and pass it to decide_test
     decide_test(
-        df.loc[df.TARGET == 0, debt], df.loc[df.TARGET == 1, debt], debt, log_scale=True
+        data_df,
+        data_df.loc[data_df.TARGET == 0, debt],
+        data_df.loc[data_df.TARGET == 1, debt],
+        debt,
+        log_scale=True,
     )
+    # Use data_df and pass it to decide_test
     decide_test(
-        df.loc[df.TARGET == 0, active],
-        df.loc[df.TARGET == 1, active],
+        data_df,
+        data_df.loc[data_df.TARGET == 0, active],
+        data_df.loc[data_df.TARGET == 1, active],
         active,
         log_scale=False,
     )
 
-    model = smf.logit(f"TARGET ~ {debt} + {active}", data=df).fit(disp=False)
+    # Use data_df
+    model = smf.logit(f"TARGET ~ {debt} + {active}", data=data_df).fit(disp=False)
     OR = np.exp(model.params)
     CI = np.exp(model.conf_int())
     print("\nLogit (Debt & Active loans → TARGET) ORs:")
     print(pd.DataFrame({"OR": OR, "CI_low": CI[0], "CI_high": CI[1]}))
 
-    # OR plot (keep default style; CI is what matters)
+    # OR plot (Keep plot logic)
     or_df = pd.DataFrame(
         {"feature": OR.index, "OR": OR.values, "lo": CI[0].values, "hi": CI[1].values}
     )
@@ -280,10 +315,11 @@ def H4_bureau_debt():
     plt.show()
 
 
-# ========= H5. External Credit Scores =========
-def H5_ext_sources():
+# ========= H5. External Credit Scores (MODIFIED) =========
+def H5_ext_sources(data_df):
+    # Use data_df
     model = smf.logit(
-        "TARGET ~ APP_EXT_SOURCE_1 + APP_EXT_SOURCE_2 + APP_EXT_SOURCE_3", data=df
+        "TARGET ~ APP_EXT_SOURCE_1 + APP_EXT_SOURCE_2 + APP_EXT_SOURCE_3", data=data_df
     ).fit(disp=False)
     OR = np.exp(model.params)
     CI = np.exp(model.conf_int())
@@ -293,6 +329,7 @@ def H5_ext_sources():
     )
     print(out)
 
+    # OR plot (Keep plot logic)
     or_df = out.reset_index().rename(columns={"index": "feature"})
     or_df = or_df[or_df["feature"] != "Intercept"]
     fig, ax = plt.subplots()
@@ -307,5 +344,3 @@ def H5_ext_sources():
     ax.set_title("EXT_SOURCE Odds Ratios (95% CI)")
     ax.set_xlabel("OR")
     plt.show()
-
-    # ======== Run all H1–H5 ========
