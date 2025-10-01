@@ -1,303 +1,313 @@
-from pathlib import Path
+# === Imports ===
 import numpy as np
 import pandas as pd
-import joblib
-import warnings
-from typing import Union, Tuple, Dict, Any
-from sklearn.base import BaseEstimator
-from sklearn.metrics import (
-    roc_auc_score,
-    average_precision_score,
-    brier_score_loss,
-    confusion_matrix,
-    classification_report,
-    roc_curve,
-    precision_recall_curve,
-)
-from sklearn.calibration import calibration_curve
-
 import matplotlib.pyplot as plt
-from matplotlib import colormaps as mcm
+import seaborn as sns
+from scipy import stats
+from statsmodels.stats.weightstats import CompareMeans, DescrStatsW
+from statsmodels.stats.proportion import proportions_ztest, proportion_confint
+import statsmodels.api as sm
+import statsmodels.formula.api as smf
 
 
-warnings.filterwarnings("ignore", category=UserWarning)
-warnings.filterwarnings("ignore", message="X does not have valid feature names")
+def main(data_path: str):
+    data_df = pd.read_parquet(data_path)
+    H1_income(data_df)
+    H2_age(data_df)
+    H3_prev_status(data_df)
+    H4_bureau_debt(data_df)
+    H5_ext_sources(data_df)
 
 
-def load_ensemble(model_path: Union[str, Path]) -> BaseEstimator:
-    """
-    Loads a model/ensemble object saved with joblib.
+if __name__ == "__main__":
+    import argparse
 
-    Parameters
-    ----------
-    model_path : Union[str, Path]
-        The file path to the saved model (e.g., a .pkl file).
-
-    Returns
-    -------
-    BaseEstimator
-        The loaded model or ensemble object.
-
-    Raises
-    ------
-    FileNotFoundError
-        If the model file does not exist.
-    """
-    p = Path(model_path)
-    if not p.exists():
-        raise FileNotFoundError(f"Model not found: {p.resolve()}")
-    return joblib.load(p)
-
-
-def _get_proba(estimator: BaseEstimator, X: pd.DataFrame) -> np.ndarray:
-    """
-    Retrieves prediction probabilities (P(y=1)) from an estimator.
-
-    Handles estimators with `predict_proba` and `decision_function`,
-    and provides a fallback to raw `predict` scaled to float.
-
-    Parameters
-    ----------
-    estimator : BaseEstimator
-        The trained estimator.
-    X : pd.DataFrame
-        The feature data.
-
-    Returns
-    -------
-    np.ndarray
-        A 1D array of predicted probabilities (or probability-like scores).
-    """
-    if hasattr(estimator, "predict_proba"):
-        return estimator.predict_proba(X)[:, 1]
-    if hasattr(estimator, "decision_function"):
-        s = estimator.decision_function(X)
-        return pd.Series(s).rank(pct=True).values
-    return estimator.predict(X).astype(float)
-
-
-def evaluate_on_validation(
-    model: BaseEstimator,
-    X_val: pd.DataFrame,
-    y_val: Union[pd.Series, np.ndarray],
-    threshold: float = 0.5,
-) -> Tuple[Dict[str, Any], np.ndarray, np.ndarray]:
-    """
-    Evaluates a model's performance on a validation set using a FIXED threshold.
-
-    Parameters
-    ----------
-    model : BaseEstimator
-        The trained model or pipeline.
-    X_val : pd.DataFrame
-        Validation feature matrix.
-    y_val : Union[pd.Series, np.ndarray]
-        Validation target vector.
-    threshold : float, optional
-        The fixed classification threshold to convert probabilities to predictions.
-        Default is 0.5.
-
-    Returns
-    -------
-    Tuple[Dict[str, Any], np.ndarray, np.ndarray]
-        A tuple containing:
-        1. Metrics dictionary (roc_auc, pr_auc, brier, threshold, report).
-        2. Confusion matrix (np.ndarray).
-        3. Predicted probabilities (np.ndarray).
-    """
-    p: np.ndarray = _get_proba(model, X_val)
-
-    y_pred: np.ndarray = (p >= float(threshold)).astype(int)
-    cm: np.ndarray = confusion_matrix(y_val, y_pred, labels=[0, 1])
-
-    metrics: Dict[str, Any] = {
-        "roc_auc": float(roc_auc_score(y_val, p)),
-        "pr_auc": float(average_precision_score(y_val, p)),
-        "brier": float(brier_score_loss(y_val, p)),
-        "threshold": float(threshold),
-        "report": classification_report(
-            y_val, y_pred, target_names=["Neg", "Pos"], zero_division=0
-        ),
-    }
-    return metrics, cm, p
-
-
-def plot_confusion_matrix(
-    cm: np.ndarray,
-    labels: Tuple[str, str] = ("Neg", "Pos"),
-    title: str = "Confusion Matrix",
-    annotate: bool = True,
-) -> Tuple[plt.Figure, plt.Axes]:
-    """
-    Plots the confusion matrix.
-
-    Parameters
-    ----------
-    cm : np.ndarray
-        The confusion matrix (2x2).
-    labels : Tuple[str, str], optional
-        Labels for the classes. Default is ("Neg", "Pos").
-    title : str, optional
-        The title of the plot. Default is "Confusion Matrix".
-    annotate : bool, optional
-        If True, displays counts on the matrix cells. Default is True.
-
-    Returns
-    -------
-    Tuple[plt.Figure, plt.Axes]
-        The figure and axes objects of the plot.
-    """
-    fig, ax = plt.subplots(figsize=(4.8, 4.4))
-    cmap = mcm.get_cmap("viridis_r")
-    im = ax.imshow(cm, cmap=cmap)
-    ax.set_title(title, fontweight="bold")
-    ax.set_xlabel("Predicted")
-    ax.set_ylabel("Actual")
-    ax.set_xticks([0, 1], labels=labels)
-    ax.set_yticks([0, 1], labels=labels)
-    cbar = plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-    cbar.ax.set_ylabel("Count", rotation=90, labelpad=10)
-    if annotate:
-        vmax = cm.max()
-        for i in range(2):
-            for j in range(2):
-                ax.text(
-                    j,
-                    i,
-                    f"{cm[i, j]:,}",
-                    ha="center",
-                    va="center",
-                    color="white" if cm[i, j] > vmax * 0.5 else "black",
-                    fontsize=11,
-                )
-    plt.tight_layout()
-    return fig, ax
-
-
-def plot_roc_pr_curves(
-    y_true: Union[pd.Series, np.ndarray], p_hat: np.ndarray
-) -> Tuple[plt.Figure, Tuple[plt.Axes, plt.Axes]]:
-    """
-    Plots the Receiver Operating Characteristic (ROC) curve and the
-    Precision-Recall (PR) curve.
-
-    Parameters
-    ----------
-    y_true : Union[pd.Series, np.ndarray]
-        True binary labels.
-    p_hat : np.ndarray
-        Target scores/probabilities.
-
-    Returns
-    -------
-    Tuple[plt.Figure, Tuple[plt.Axes, plt.Axes]]
-        The figure object and a tuple of (ROC axes, PR axes).
-    """
-    fpr, tpr, _ = roc_curve(y_true, p_hat)
-    prec, rec, _ = precision_recall_curve(y_true, p_hat)
-    roc_auc = roc_auc_score(y_true, p_hat)
-    pr_auc = average_precision_score(y_true, p_hat)
-
-    fig = plt.figure(figsize=(10, 4))
-    cmap = mcm.get_cmap("viridis")
-    ax1 = fig.add_subplot(1, 2, 1)
-    ax1.plot(fpr, tpr, label=f"AUC = {roc_auc:.3f}", color=cmap(0.75))
-    ax1.plot([0, 1], [0, 1], "--", color=cmap(0.2))
-    ax1.set_title("ROC Curve", fontweight="bold")
-    ax1.set_xlabel("False Positive Rate")
-    ax1.set_ylabel("True Positive Rate")
-    ax1.legend(loc="lower right")
-    ax1.grid(alpha=0.2)
-    ax2 = fig.add_subplot(1, 2, 2)
-    ax2.plot(rec, prec, label=f"AP = {pr_auc:.3f}", color=cmap(0.5))
-    ax2.set_title("Precision–Recall Curve", fontweight="bold")
-    ax2.set_xlabel("Recall")
-    ax2.set_ylabel("Precision")
-    ax2.legend(loc="lower left")
-    ax2.grid(alpha=0.2)
-    plt.tight_layout()
-    return fig, (ax1, ax2)
-
-
-def plot_calibration(
-    y_true: Union[pd.Series, np.ndarray], p_hat: np.ndarray, n_bins: int = 10
-) -> Tuple[plt.Figure, plt.Axes]:
-    """
-    Plots the calibration curve (reliability diagram).
-
-    Parameters
-    ----------
-    y_true : Union[pd.Series, np.ndarray]
-        True binary labels.
-    p_hat : np.ndarray
-        Target scores/probabilities.
-    n_bins : int, optional
-        Number of bins (quantiles) to use for grouping predicted probabilities.
-        Default is 10.
-
-    Returns
-    -------
-    Tuple[plt.Figure, plt.Axes]
-        The figure and axes objects of the plot.
-    """
-    frac_pos, mean_pred = calibration_curve(
-        y_true, p_hat, n_bins=n_bins, strategy="quantile"
+    ap = argparse.ArgumentParser()
+    ap.add_argument(
+        "--data", required=True, help="Path to cleaned dataset (parquet/csv)"
     )
-    fig, ax = plt.subplots(figsize=(5.2, 4.5))
-    cmap = mcm.get_cmap("viridis")
-    ax.plot([0, 1], [0, 1], "--", color=cmap(0.2), label="Perfect")
-    ax.plot(mean_pred, frac_pos, "o-", color=cmap(0.8), label="Estimated")
-    ax.set_title("Calibration Curve", fontweight="bold")
-    ax.set_xlabel("Mean predicted probability")
-    ax.set_ylabel("Fraction of positives")
-    ax.legend()
-    ax.grid(alpha=0.2)
-    plt.tight_layout()
-    return fig, ax
+    args = ap.parse_args()
+    main(args.data)
 
 
-def evaluate_and_plot_softvote(
-    model_path: Union[str, Path],
-    X_val: pd.DataFrame,
-    y_val: Union[pd.Series, np.ndarray],
-    threshold: float = 0.5,
-) -> Dict[str, Any]:
-    """
-    Loads a soft-vote ensemble, evaluates its performance on validation data
-    at a fixed threshold, and generates key performance plots.
+def safe_sample(x, n=5000, random_state=42):
+    x = pd.Series(x).dropna()
+    if len(x) > n:
+        return x.sample(n, random_state=random_state)
+    return x
 
-    Parameters
-    ----------
-    model_path : Union[str, Path]
-        The file path to the saved model (e.g., a .pkl file).
-    X_val : pd.DataFrame
-        Validation feature matrix.
-    y_val : Union[pd.Series, np.ndarray]
-        Validation target vector.
-    threshold : float, optional
-        The fixed classification threshold to use for classification metrics
-        (F1, precision, recall, confusion matrix). Default is 0.5.
 
-    Returns
-    -------
-    Dict[str, Any]
-        The dictionary containing the calculated metrics.
-    """
-    model = load_ensemble(model_path)
-    metrics, cm, p = evaluate_on_validation(model, X_val, y_val, threshold)
+def cohens_d(x, y):
+    x = pd.Series(x).dropna()
+    y = pd.Series(y).dropna()
+    nx, ny = len(x), len(y)
+    vx, vy = x.var(ddof=1), y.var(ddof=1)
+    pooled = np.sqrt(((nx - 1) * vx + (ny - 1) * vy) / (nx + ny - 2))
+    return (x.mean() - y.mean()) / pooled
 
-    print(f"ROC AUC:  {metrics['roc_auc']:.4f}")
-    print(f"PR  AUC:  {metrics['pr_auc']:.4f}")
-    print(f"Brier:    {metrics['brier']:.4f}")
-    print(f"Threshold used: {metrics['threshold']:.2f}\n")
 
-    print("=== Classification report @ fixed threshold ===")
-    print(metrics["report"])
+def rank_biserial_from_u(U, nx, ny):
+    return 1 - (2 * U) / (nx * ny)
 
-    plot_confusion_matrix(
-        cm, title=f"Confusion Matrix @ threshold {metrics['threshold']:.2f}"
+
+def cramers_v(confusion):
+    chi2 = stats.chi2_contingency(confusion)[0]
+    n = confusion.values.sum()
+    r, k = confusion.shape
+    return np.sqrt(chi2 / (n * (min(k - 1, r - 1))))
+
+
+def ci_mean_diff(x, y, alpha=0.05):
+    c = CompareMeans(DescrStatsW(x), DescrStatsW(y))
+    return c.tconfint_diff(alpha=alpha, usevar="unequal")
+
+
+def wilson_ci(successes, n, alpha=0.05):
+    lo, hi = proportion_confint(successes, n, alpha=alpha, method="wilson")
+    return lo, hi
+
+
+def two_proportion_test(success_a, n_a, success_b, n_b):
+    count = np.array([success_a, success_b])
+    nobs = np.array([n_a, n_b])
+    stat, p = proportions_ztest(count, nobs)
+    p1_lo, p1_hi = wilson_ci(success_a, n_a)
+    p2_lo, p2_hi = wilson_ci(success_b, n_b)
+    diff = success_a / n_a - success_b / n_b
+    diff_lo = diff - np.sqrt(
+        (success_a / n_a - p1_lo) ** 2 + (p2_hi - success_b / n_b) ** 2
     )
-    plot_roc_pr_curves(y_val, p)
-    plot_calibration(y_val, p)
+    diff_hi = diff + np.sqrt(
+        (p1_hi - success_a / n_a) ** 2 + (success_b / n_b - p2_lo) ** 2
+    )
+    return stat, p, (diff_lo, diff_hi)
 
-    return metrics
+
+def plot_mean_ci_by_target(data_df, var_name, log_scale=False):
+    colors = sns.color_palette("viridis", 2)
+    rows = []
+    for t in [0, 1]:
+        s = data_df.loc[data_df["TARGET"] == t, var_name].dropna()
+        n = len(s)
+        mean = s.mean() if n else np.nan
+        se = s.sem() if n > 1 else np.nan
+        if n > 1 and np.isfinite(se):
+            lo, hi = stats.t.interval(0.95, df=n - 1, loc=mean, scale=se)
+        else:
+            lo, hi = np.nan, np.nan
+        rows.append({"TARGET": t, "n": n, "mean": mean, "lo": lo, "hi": hi})
+
+    g = pd.DataFrame(rows)
+    x = np.arange(len(g))
+    y = g["mean"].values
+    yerr = np.vstack([y - g["lo"].values, g["hi"].values - y])
+    fig, ax = plt.subplots()
+    ax.errorbar(x, y, yerr=yerr, fmt="o", capsize=6, linestyle="none", color=colors[1])
+    ax.set_xticks(x, labels=g["TARGET"].astype(str))
+    ax.set_xlabel("TARGET (0=non-default, 1=default)")
+    ax.set_ylabel(var_name)
+    if log_scale:
+        ax.set_yscale("log")
+    ax.set_title(f"{var_name}: mean ± 95% CI by TARGET")
+    plt.show()
+
+
+def decide_test(data_df, x0, x1, var_name, log_scale=False):
+    s0, s1 = safe_sample(x0), safe_sample(x1)
+    sh0 = stats.shapiro(s0) if len(s0) >= 3 else None
+    sh1 = stats.shapiro(s1) if len(s1) >= 3 else None
+    lev = stats.levene(x0, x1, center="median")
+
+    normal_ok = (sh0 is not None and sh0.pvalue > 0.05) and (
+        sh1 is not None and sh1.pvalue > 0.05
+    )
+    equal_var_ok = lev.pvalue > 0.05
+
+    if normal_ok and equal_var_ok:
+        test_name = "t-test (equal var)"
+        stat, p = stats.ttest_ind(x0, x1, equal_var=True, nan_policy="omit")
+        effect = cohens_d(x1, x0)
+        ci = ci_mean_diff(x1, x0)
+    else:
+        test_name = "Mann–Whitney U"
+        stat, p = stats.mannwhitneyu(x1, x0, alternative="two-sided")
+        nx, ny = len(pd.Series(x1).dropna()), len(pd.Series(x0).dropna())
+        effect = rank_biserial_from_u(stat, nx, ny)
+        ci = (np.nan, np.nan)
+
+    print(f"\n[{var_name}]")
+    print(
+        "  Normality p-values:",
+        f"T0={sh0.pvalue:.4g}" if sh0 else "T0=NA",
+        f"T1={sh1.pvalue:.4g}" if sh1 else "T1=NA",
+    )
+    print(f"  Levene p-value: {lev.pvalue:.4g}")
+    print(f"  Test: {test_name}  stat={stat:.4g}  p={p:.4g}")
+    print(
+        f"  Effect size: {'Cohen d' if 't-test' in test_name else 'Rank-biserial'} = {effect:.3f}"
+    )
+    if not np.isnan(ci[0]):
+        print(
+            f"  95% CI (mean diff: default - non-default): [{ci[0]:.4g}, {ci[1]:.4g}]"
+        )
+
+    plot_mean_ci_by_target(data_df, var_name, log_scale=log_scale)
+
+
+def H1_income(data_df):
+    var = "APP_AMT_INCOME_TOTAL"
+    x0 = data_df.loc[data_df["TARGET"] == 0, var]
+    x1 = data_df.loc[data_df["TARGET"] == 1, var]
+    decide_test(data_df, x0, x1, var, log_scale=True)
+
+
+def H2_age(data_df):
+    var = "APP_DAYS_BIRTH_YEARS"
+    x0 = data_df.loc[data_df["TARGET"] == 0, var]
+    x1 = data_df.loc[data_df["TARGET"] == 1, var]
+    decide_test(data_df, x0, x1, var, log_scale=False)
+
+    model = smf.logit("TARGET ~ APP_DAYS_BIRTH_YEARS", data=data_df).fit(disp=False)
+    OR = np.exp(model.params)
+    CI = np.exp(model.conf_int())
+    print("\nLogit (Age → TARGET) ORs:")
+    print(pd.DataFrame({"OR": OR, "CI_low": CI[0], "CI_high": CI[1]}))
+
+
+def H3_prev_status(data_df):
+    colors = sns.color_palette("viridis", 2)
+    cols = [c for c in data_df.columns if c.startswith("PREV_NAME_CONTRACT_STATUS_")]
+    if not cols:
+        print("No previous contract status dummies present.")
+        return
+
+    status_series = pd.Series("None", index=data_df.index)
+    for c in cols:
+        status_series = np.where(
+            data_df[c] == 1, c.replace("PREV_NAME_CONTRACT_STATUS_", ""), status_series
+        )
+    status_series = pd.Series(status_series, index=data_df.index)
+
+    tab = pd.crosstab(status_series, data_df["TARGET"])
+    chi2, p, dof, _ = stats.chi2_contingency(tab)
+    print("\n[H3] Chi-square: Loan history status vs TARGET")
+    print(tab)
+    print(f"chi2={chi2:.4g}, dof={dof}, p={p:.4g}, Cramér's V={cramers_v(tab):.3f}")
+
+    if "PREV_NAME_CONTRACT_STATUS_Refused" in data_df.columns:
+        refused = data_df["PREV_NAME_CONTRACT_STATUS_Refused"] == 1
+        n_ref, n_non = refused.sum(), (~refused).sum()
+        succ_ref = data_df.loc[refused, "TARGET"].sum()
+        succ_non = data_df.loc[~refused, "TARGET"].sum()
+        z, p2, ci = two_proportion_test(succ_ref, n_ref, succ_non, n_non)
+        print(f"\nTwo-proportion z-test (Refused vs. others) on default rate:")
+        print(f"  z={z:.4g}, p={p2:.4g}, 95% CI(diff)≈[{ci[0]:.4f}, {ci[1]:.4f}]")
+
+        p_ref = succ_ref / n_ref
+        p_non = succ_non / n_non
+        lo_ref, hi_ref = wilson_ci(succ_ref, n_ref)
+        lo_non, hi_non = wilson_ci(succ_non, n_non)
+
+        fig, ax = plt.subplots()
+        cats = ["Refused", "Others"]
+        props = [p_ref, p_non]
+        yerr = np.array(
+            [[p_ref - lo_ref, p_non - lo_non], [hi_ref - p_ref, hi_non - p_non]]
+        )
+        bar_colors = [colors[0], colors[1]]
+        ax.bar(cats, props, yerr=yerr, capsize=6, color=bar_colors)
+
+        ax.set_ylim(0, 0.4)
+
+        ax.text(
+            x=0,
+            y=hi_ref + 0.01,
+            s=f"n={n_ref}\n{p_ref:.2%}",
+            ha="center",
+            va="bottom",
+            fontsize=10,
+        )
+
+        ax.text(
+            x=1,
+            y=hi_non + 0.01,
+            s=f"n={n_non}\n{p_non:.2%}",
+            ha="center",
+            va="bottom",
+            fontsize=10,
+        )
+
+        ax.set_title("Default rate by previous status (Wilson 95% CI)")
+        ax.set_ylabel("Proportion default")
+        plt.show()
+
+
+def H4_bureau_debt(data_df):
+    debt = "BUREAU_AMT_CREDIT_SUM_DEBT_MEAN"
+    active = "BUREAU_CREDIT_ACTIVE_Active"
+
+    decide_test(
+        data_df,
+        data_df.loc[data_df.TARGET == 0, debt],
+        data_df.loc[data_df.TARGET == 1, debt],
+        debt,
+        log_scale=True,
+    )
+    decide_test(
+        data_df,
+        data_df.loc[data_df.TARGET == 0, active],
+        data_df.loc[data_df.TARGET == 1, active],
+        active,
+        log_scale=False,
+    )
+
+    model = smf.logit(f"TARGET ~ {debt} + {active}", data=data_df).fit(disp=False)
+    OR = np.exp(model.params)
+    CI = np.exp(model.conf_int())
+    print("\nLogit (Debt & Active loans → TARGET) ORs:")
+    print(pd.DataFrame({"OR": OR, "CI_low": CI[0], "CI_high": CI[1]}))
+
+    or_df = pd.DataFrame(
+        {"feature": OR.index, "OR": OR.values, "lo": CI[0].values, "hi": CI[1].values}
+    )
+    or_df = or_df[or_df["feature"] != "Intercept"]
+    fig, ax = plt.subplots()
+    ax.errorbar(
+        or_df["OR"],
+        or_df["feature"],
+        xerr=[or_df["OR"] - or_df["lo"], or_df["hi"] - or_df["OR"]],
+        fmt="o",
+        capsize=6,
+    )
+    ax.axvline(1, linestyle="--")
+    ax.set_title("Odds Ratios (95% CI)")
+    ax.set_xlabel("OR")
+    plt.show()
+
+
+def H5_ext_sources(data_df):
+    model = smf.logit(
+        "TARGET ~ APP_EXT_SOURCE_1 + APP_EXT_SOURCE_2 + APP_EXT_SOURCE_3", data=data_df
+    ).fit(disp=False)
+    OR = np.exp(model.params)
+    CI = np.exp(model.conf_int())
+    print("\n[H5] Logistic regression on EXT_SOURCEs (expect OR<1):")
+    out = pd.DataFrame(
+        {"OR": OR, "CI_low": CI[0], "CI_high": CI[1], "p": model.pvalues}
+    )
+    print(out)
+
+    or_df = out.reset_index().rename(columns={"index": "feature"})
+    or_df = or_df[or_df["feature"] != "Intercept"]
+    fig, ax = plt.subplots()
+    ax.errorbar(
+        or_df["OR"],
+        or_df["feature"],
+        xerr=[or_df["OR"] - or_df["CI_low"], or_df["CI_high"] - or_df["OR"]],
+        fmt="o",
+        capsize=6,
+    )
+    ax.axvline(1, linestyle="--")
+    ax.set_title("EXT_SOURCE Odds Ratios (95% CI)")
+    ax.set_xlabel("OR")
+    plt.show()

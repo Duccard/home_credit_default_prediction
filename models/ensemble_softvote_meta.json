@@ -9,8 +9,8 @@
     "lgbm",
     "cat"
   ],
-  "cv_auc_mean": 0.7721959436350836,
-  "cv_auc_std": 0.007309243811247688,
+  "cv_auc_mean": 0.7716480492083876,
+  "cv_auc_std": 0.0036248351076143426,
   "cv_splits": 3,
   "scoring": "roc_auc",
   "best_threshold_cv": 0.155,
