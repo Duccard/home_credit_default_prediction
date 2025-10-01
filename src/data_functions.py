@@ -86,7 +86,7 @@ def ensure_home_credit_data(target_root: Union[str, Path] = "..") -> Path:
 def home_credit_schema_graph(
     datasets: Dict[str, str],
     relationships: List[Tuple[str, str, str]],
-    save_path: str = "../graphs/home_credit_schema.png",
+    save_path: str = "../schema/home_credit_schema.png",
 ) -> None:
     """
     Create and display the Home Credit dataset schema graph.
@@ -98,7 +98,7 @@ def home_credit_schema_graph(
     relationships : List[Tuple[str, str, str]]
         List of tuples (source, target, key) representing dataset relationships.
     save_path : str, optional
-        Path to save the generated schema graph image. Default is '../graphs/home_credit_schema.png'.
+        Path to save the generated schema graph image. Default is '../schema/home_credit_schema.png'.
 
     Returns
     -------
@@ -120,8 +120,6 @@ def home_credit_schema_graph(
     dot.render(output_path, cleanup=True)
 
     display(Image(filename=save_path))
-
-    import pandas as pd
 
 
 def inspect_table(df: pd.DataFrame, name: str, key_cols=None, n=5):

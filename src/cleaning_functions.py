@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 from scipy.stats import zscore
-from sklearn.impute import SimpleImputer  # Import SimpleImputer
+from sklearn.impute import SimpleImputer
 
 try:
     from IPython.display import display
@@ -212,7 +212,6 @@ def clip_outliers(
         if c not in train_df.columns or not np.issubdtype(train_df[c].dtype, np.number):
             continue
 
-        # Skip if there are too few non-null values
         if train_df[c].notna().sum() < 2:
             print(f"{c}: skipped clipping (not enough non-null values)")
             continue
@@ -222,7 +221,6 @@ def clip_outliers(
 
         before = train_df[c].copy()
 
-        # Use .loc for safe assignment
         train_df.loc[:, c] = train_df[c].clip(lower=lower, upper=upper)
         n_changed = (before != train_df[c]).sum()
 

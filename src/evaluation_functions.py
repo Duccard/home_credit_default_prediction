@@ -1,12 +1,10 @@
-# =========================
-# Soft-vote Ensemble Evaluation Toolkit (no threshold tuning)
-# =========================
 from pathlib import Path
 import numpy as np
 import pandas as pd
 import joblib
 import warnings
-
+from typing import Union, Tuple, Dict, Any
+from sklearn.base import BaseEstimator
 from sklearn.metrics import (
     roc_auc_score,
     average_precision_score,
@@ -19,22 +17,57 @@ from sklearn.metrics import (
 from sklearn.calibration import calibration_curve
 
 import matplotlib.pyplot as plt
-from matplotlib import colormaps as mcm  # modern, avoids deprecation
+from matplotlib import colormaps as mcm
+
 
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", message="X does not have valid feature names")
 
 
-# ---------- I/O ----------
-def load_ensemble(model_path: str | Path):
+def load_ensemble(model_path: Union[str, Path]) -> BaseEstimator:
+    """
+    Loads a model/ensemble object saved with joblib.
+
+    Parameters
+    ----------
+    model_path : Union[str, Path]
+        The file path to the saved model (e.g., a .pkl file).
+
+    Returns
+    -------
+    BaseEstimator
+        The loaded model or ensemble object.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the model file does not exist.
+    """
     p = Path(model_path)
     if not p.exists():
         raise FileNotFoundError(f"Model not found: {p.resolve()}")
     return joblib.load(p)
 
 
-# ---------- helpers ----------
-def _get_proba(estimator, X):
+def _get_proba(estimator: BaseEstimator, X: pd.DataFrame) -> np.ndarray:
+    """
+    Retrieves prediction probabilities (P(y=1)) from an estimator.
+
+    Handles estimators with `predict_proba` and `decision_function`,
+    and provides a fallback to raw `predict` scaled to float.
+
+    Parameters
+    ----------
+    estimator : BaseEstimator
+        The trained estimator.
+    X : pd.DataFrame
+        The feature data.
+
+    Returns
+    -------
+    np.ndarray
+        A 1D array of predicted probabilities (or probability-like scores).
+    """
     if hasattr(estimator, "predict_proba"):
         return estimator.predict_proba(X)[:, 1]
     if hasattr(estimator, "decision_function"):
@@ -43,18 +76,41 @@ def _get_proba(estimator, X):
     return estimator.predict(X).astype(float)
 
 
-# ---------- core evaluation (threshold fixed at 0.5) ----------
-def evaluate_on_validation(model, X_val, y_val, threshold=0.5):
+def evaluate_on_validation(
+    model: BaseEstimator,
+    X_val: pd.DataFrame,
+    y_val: Union[pd.Series, np.ndarray],
+    threshold: float = 0.5,
+) -> Tuple[Dict[str, Any], np.ndarray, np.ndarray]:
     """
-    Returns (metrics dict, confusion_matrix) using a FIXED threshold.
-    No tuning on the evaluation set to avoid leakage.
+    Evaluates a model's performance on a validation set using a FIXED threshold.
+
+    Parameters
+    ----------
+    model : BaseEstimator
+        The trained model or pipeline.
+    X_val : pd.DataFrame
+        Validation feature matrix.
+    y_val : Union[pd.Series, np.ndarray]
+        Validation target vector.
+    threshold : float, optional
+        The fixed classification threshold to convert probabilities to predictions.
+        Default is 0.5.
+
+    Returns
+    -------
+    Tuple[Dict[str, Any], np.ndarray, np.ndarray]
+        A tuple containing:
+        1. Metrics dictionary (roc_auc, pr_auc, brier, threshold, report).
+        2. Confusion matrix (np.ndarray).
+        3. Predicted probabilities (np.ndarray).
     """
-    p = _get_proba(model, X_val)
+    p: np.ndarray = _get_proba(model, X_val)
 
-    y_pred = (p >= float(threshold)).astype(int)
-    cm = confusion_matrix(y_val, y_pred, labels=[0, 1])
+    y_pred: np.ndarray = (p >= float(threshold)).astype(int)
+    cm: np.ndarray = confusion_matrix(y_val, y_pred, labels=[0, 1])
 
-    metrics = {
+    metrics: Dict[str, Any] = {
         "roc_auc": float(roc_auc_score(y_val, p)),
         "pr_auc": float(average_precision_score(y_val, p)),
         "brier": float(brier_score_loss(y_val, p)),
@@ -66,10 +122,31 @@ def evaluate_on_validation(model, X_val, y_val, threshold=0.5):
     return metrics, cm, p
 
 
-# ---------- plotting ----------
 def plot_confusion_matrix(
-    cm, labels=("Neg", "Pos"), title="Confusion Matrix", annotate=True
-):
+    cm: np.ndarray,
+    labels: Tuple[str, str] = ("Neg", "Pos"),
+    title: str = "Confusion Matrix",
+    annotate: bool = True,
+) -> Tuple[plt.Figure, plt.Axes]:
+    """
+    Plots the confusion matrix.
+
+    Parameters
+    ----------
+    cm : np.ndarray
+        The confusion matrix (2x2).
+    labels : Tuple[str, str], optional
+        Labels for the classes. Default is ("Neg", "Pos").
+    title : str, optional
+        The title of the plot. Default is "Confusion Matrix".
+    annotate : bool, optional
+        If True, displays counts on the matrix cells. Default is True.
+
+    Returns
+    -------
+    Tuple[plt.Figure, plt.Axes]
+        The figure and axes objects of the plot.
+    """
     fig, ax = plt.subplots(figsize=(4.8, 4.4))
     cmap = mcm.get_cmap("viridis_r")
     im = ax.imshow(cm, cmap=cmap)
@@ -97,7 +174,25 @@ def plot_confusion_matrix(
     return fig, ax
 
 
-def plot_roc_pr_curves(y_true, p_hat):
+def plot_roc_pr_curves(
+    y_true: Union[pd.Series, np.ndarray], p_hat: np.ndarray
+) -> Tuple[plt.Figure, Tuple[plt.Axes, plt.Axes]]:
+    """
+    Plots the Receiver Operating Characteristic (ROC) curve and the
+    Precision-Recall (PR) curve.
+
+    Parameters
+    ----------
+    y_true : Union[pd.Series, np.ndarray]
+        True binary labels.
+    p_hat : np.ndarray
+        Target scores/probabilities.
+
+    Returns
+    -------
+    Tuple[plt.Figure, Tuple[plt.Axes, plt.Axes]]
+        The figure object and a tuple of (ROC axes, PR axes).
+    """
     fpr, tpr, _ = roc_curve(y_true, p_hat)
     prec, rec, _ = precision_recall_curve(y_true, p_hat)
     roc_auc = roc_auc_score(y_true, p_hat)
@@ -105,7 +200,6 @@ def plot_roc_pr_curves(y_true, p_hat):
 
     fig = plt.figure(figsize=(10, 4))
     cmap = mcm.get_cmap("viridis")
-    # ROC
     ax1 = fig.add_subplot(1, 2, 1)
     ax1.plot(fpr, tpr, label=f"AUC = {roc_auc:.3f}", color=cmap(0.75))
     ax1.plot([0, 1], [0, 1], "--", color=cmap(0.2))
@@ -114,7 +208,6 @@ def plot_roc_pr_curves(y_true, p_hat):
     ax1.set_ylabel("True Positive Rate")
     ax1.legend(loc="lower right")
     ax1.grid(alpha=0.2)
-    # PR
     ax2 = fig.add_subplot(1, 2, 2)
     ax2.plot(rec, prec, label=f"AP = {pr_auc:.3f}", color=cmap(0.5))
     ax2.set_title("Precision–Recall Curve", fontweight="bold")
@@ -126,7 +219,27 @@ def plot_roc_pr_curves(y_true, p_hat):
     return fig, (ax1, ax2)
 
 
-def plot_calibration(y_true, p_hat, n_bins=10):
+def plot_calibration(
+    y_true: Union[pd.Series, np.ndarray], p_hat: np.ndarray, n_bins: int = 10
+) -> Tuple[plt.Figure, plt.Axes]:
+    """
+    Plots the calibration curve (reliability diagram).
+
+    Parameters
+    ----------
+    y_true : Union[pd.Series, np.ndarray]
+        True binary labels.
+    p_hat : np.ndarray
+        Target scores/probabilities.
+    n_bins : int, optional
+        Number of bins (quantiles) to use for grouping predicted probabilities.
+        Default is 10.
+
+    Returns
+    -------
+    Tuple[plt.Figure, plt.Axes]
+        The figure and axes objects of the plot.
+    """
     frac_pos, mean_pred = calibration_curve(
         y_true, p_hat, n_bins=n_bins, strategy="quantile"
     )
@@ -143,11 +256,32 @@ def plot_calibration(y_true, p_hat, n_bins=10):
     return fig, ax
 
 
-# ---------- one-call convenience (fixed threshold) ----------
-def evaluate_and_plot_softvote(model_path, X_val, y_val, threshold=0.5):
+def evaluate_and_plot_softvote(
+    model_path: Union[str, Path],
+    X_val: pd.DataFrame,
+    y_val: Union[pd.Series, np.ndarray],
+    threshold: float = 0.5,
+) -> Dict[str, Any]:
     """
-    Loads soft-vote ensemble and evaluates at a FIXED threshold (default 0.5).
-    No threshold tuning on the validation set.
+    Loads a soft-vote ensemble, evaluates its performance on validation data
+    at a fixed threshold, and generates key performance plots.
+
+    Parameters
+    ----------
+    model_path : Union[str, Path]
+        The file path to the saved model (e.g., a .pkl file).
+    X_val : pd.DataFrame
+        Validation feature matrix.
+    y_val : Union[pd.Series, np.ndarray]
+        Validation target vector.
+    threshold : float, optional
+        The fixed classification threshold to use for classification metrics
+        (F1, precision, recall, confusion matrix). Default is 0.5.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The dictionary containing the calculated metrics.
     """
     model = load_ensemble(model_path)
     metrics, cm, p = evaluate_on_validation(model, X_val, y_val, threshold)

@@ -1,9 +1,6 @@
-# =============================
-# Ultra-Simple POC Pipeline + Subsampled CV + Plot  (LGBM + viridis)
-# =============================
+from __future__ import annotations
 import numpy as np
 import pandas as pd
-
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer, make_column_selector
@@ -11,22 +8,27 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold, cross_val_score
+from typing import List, Tuple, Dict, Any, Union, Callable
+import matplotlib.pyplot as plt
 
 
-# 1) Minimal cleaner: just DAYS->YEARS and APP_TARGET rename
 class PocCleaner(BaseEstimator, TransformerMixin):
-    def __init__(self, drop_days_raw=True):
-        self.drop_days_raw = drop_days_raw
-        self._fitted_day_cols_ = []
+    """
+    Minimal preprocessing: renames APP_TARGET to TARGET and converts DAYS_* to *_YEARS.
+    """
 
-    def fit(self, X, y=None):
+    def __init__(self, drop_days_raw: bool = True):
+        self.drop_days_raw = drop_days_raw
+        self._fitted_day_cols_: List[str] = []
+
+    def fit(self, X: pd.DataFrame, y=None):
         df = X
         self._fitted_day_cols_ = [
             c for c in df.columns if "DAYS" in c and not c.endswith("_YEARS")
         ]
         return self
 
-    def transform(self, X):
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
         df = X.copy()
         if "APP_TARGET" in df.columns and "TARGET" not in df.columns:
             df = df.rename(columns={"APP_TARGET": "TARGET"})
@@ -40,21 +42,24 @@ class PocCleaner(BaseEstimator, TransformerMixin):
         return df
 
 
-# 2) Version-safe OHE + simple preprocessor
-def _make_ohe():
+def _make_ohe() -> OneHotEncoder:
+    """Returns a version-safe OneHotEncoder."""
     try:
-        return OneHotEncoder(
-            handle_unknown="ignore", sparse_output=True
-        )  # sklearn >=1.2
+        return OneHotEncoder(handle_unknown="ignore", sparse_output=True)
     except TypeError:
         return OneHotEncoder(handle_unknown="ignore", sparse=True)
 
 
-def make_preprocessor(scale_numeric=True) -> ColumnTransformer:
+def make_preprocessor(scale_numeric: bool = True) -> ColumnTransformer:
+    """
+    Creates a ColumnTransformer for imputation, scaling, and OHE.
+    """
     num_sel = make_column_selector(dtype_include=np.number)
     cat_sel = make_column_selector(dtype_exclude=np.number)
 
-    num_steps = [("impute", SimpleImputer(strategy="median"))]
+    num_steps: List[Tuple[str, BaseEstimator]] = [
+        ("impute", SimpleImputer(strategy="median"))
+    ]
     if scale_numeric:
         num_steps.append(("scale", StandardScaler()))
 
@@ -77,8 +82,10 @@ def make_preprocessor(scale_numeric=True) -> ColumnTransformer:
     )
 
 
-# 3) Full POC pipeline (Cleaner -> Preproc -> Model)
-def poc_pipeline(model, *, scale_numeric=True) -> Pipeline:
+def poc_pipeline(model: BaseEstimator, *, scale_numeric: bool = True) -> Pipeline:
+    """
+    Constructs the full Proof-of-Concept pipeline: Cleaner -> Preprocessor -> Model.
+    """
     return Pipeline(
         [
             ("clean", PocCleaner(drop_days_raw=True)),
@@ -88,29 +95,47 @@ def poc_pipeline(model, *, scale_numeric=True) -> Pipeline:
     )
 
 
-# 4) Fast stratified subsample
-def stratified_subsample_poc(X, y, *, frac=0.20, random_state=42):
+def stratified_subsample_poc(
+    X: pd.DataFrame,
+    y: Union[pd.Series, np.ndarray],
+    *,
+    frac: float = 0.20,
+    random_state: int = 42,
+) -> Tuple[pd.DataFrame, pd.Series]:
+    """
+    Performs stratified random subsampling on the dataset.
+    """
     y_ser = pd.Series(y).reset_index(drop=True)
     X = X.reset_index(drop=True)
     vc = y_ser.value_counts()
     take = (vc * float(frac)).round().astype(int).clip(lower=1)
 
     rng = np.random.default_rng(random_state)
-    idx = []
+    idx: List[np.ndarray] = []
     for cls, k in take.items():
         pool = y_ser[y_ser == cls].index.to_numpy()
         rng.shuffle(pool)
         idx.append(pool[: min(k, len(pool))])
-    idx = np.sort(np.concatenate(idx))
-    return X.iloc[idx].copy(), y_ser.iloc[idx].copy()
+    idx_arr = np.sort(np.concatenate(idx))
+    return X.iloc[idx_arr].copy(), y_ser.iloc[idx_arr].copy()
 
 
-# 5) Evaluate (train AUC + CV AUC) on the subsample only
-def evaluate_with_cv(name, model, X, y, *, frac=0.20, cv_splits=3, scale_numeric=True):
+def evaluate_with_cv(
+    name: str,
+    model: BaseEstimator,
+    X: pd.DataFrame,
+    y: Union[pd.Series, np.ndarray],
+    *,
+    frac: float = 0.20,
+    cv_splits: int = 3,
+    scale_numeric: bool = True,
+) -> Dict[str, Union[str, int, float]]:
+    """
+    Evaluates a model using cross-validation ROC-AUC on a stratified subsample.
+    """
     X_small, y_small = stratified_subsample_poc(X, y, frac=frac, random_state=42)
     pipe = poc_pipeline(model, scale_numeric=scale_numeric)
 
-    # Train AUC (on subsample)
     pipe.fit(X_small, y_small)
     if hasattr(pipe.named_steps["clf"], "predict_proba"):
         p_train = pipe.predict_proba(X_small)[:, 1]
@@ -119,7 +144,6 @@ def evaluate_with_cv(name, model, X, y, *, frac=0.20, cv_splits=3, scale_numeric
         p_train = (pd.Series(scores).rank(pct=True)).values
     train_auc = roc_auc_score(y_small, p_train)
 
-    # CV AUC (on subsample)
     cv = StratifiedKFold(n_splits=cv_splits, shuffle=True, random_state=42)
     cv_scores = cross_val_score(
         pipe, X_small, y_small, cv=cv, scoring="roc_auc", n_jobs=-1
@@ -134,17 +158,19 @@ def evaluate_with_cv(name, model, X, y, *, frac=0.20, cv_splits=3, scale_numeric
     }
 
 
-# 6) Plot (viridis blue-green range + bold title)
-import matplotlib.pyplot as plt
-
-
-def plot_poc_auc_results(df_results, title="Model comparison (AUC)", annotate=True):
+def plot_poc_auc_results(
+    df_results: pd.DataFrame,
+    title: str = "Model comparison (AUC)",
+    annotate: bool = True,
+):
+    """
+    Plots CV ROC-AUC results with standard deviation error bars and Viridis blue/green colors.
+    """
     df = df_results.sort_values("cv_auc_mean", ascending=False)
     x = np.arange(len(df))
 
-    # Use only blue–green segment of viridis
     cmap = plt.cm.get_cmap("viridis")
-    colors = cmap(np.linspace(0.2, 0.6, len(df)))  # 0.2–0.6 ~ blue/green range
+    colors = cmap(np.linspace(0.2, 0.6, len(df)))
 
     plt.figure(figsize=(8, 4.5))
     plt.bar(x, df["cv_auc_mean"], yerr=df["cv_auc_std"], capsize=4, color=colors)

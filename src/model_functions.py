@@ -1,21 +1,17 @@
-# model_helpers.py
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import cross_val_score, StratifiedKFold
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import roc_auc_score, f1_score
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import f1_score
-
-# optuna_tuner.py
-import numpy as np
-import pandas as pd
 import matplotlib.pyplot as plt
 import optuna
 from lightgbm import LGBMClassifier
 from xgboost import XGBClassifier
 from catboost import CatBoostClassifier
-
+from sklearn.base import BaseEstimator
+from sklearn.pipeline import Pipeline
+from typing import Optional, List, Dict, Any, Tuple, Callable, Union
 
 from full_pipeline import (
     FullPipelineCleaner,
@@ -33,53 +29,101 @@ from selected_pipeline import (
 )
 
 
-# ===== Helper to pick pipeline (kept) =====
-def make_pipeline_for(model, mode="full", selected_features=None):
+def make_pipeline_for(
+    model: BaseEstimator,
+    mode: str = "full",
+    selected_features: Optional[List[str]] = None,
+) -> Pipeline:
     """
     Constructs a feature engineering and modeling pipeline based on the specified mode.
-    (full_pipeline and selected_features_pipeline must be defined elsewhere)
+
+    Parameters
+    ----------
+    model : BaseEstimator
+        The final estimator (e.g., LogisticRegression, LGBMClassifier) to be placed
+        at the end of the pipeline.
+    mode : str, optional
+        The type of feature engineering pipeline to use. Must be 'full' or 'selected'.
+        Default is 'full'.
+    selected_features : Optional[List[str]], optional
+        Required only if ``mode='selected'``. A list of feature names to be used
+        by the selected features pipeline. Default is None.
+
+    Returns
+    -------
+    Pipeline
+        A scikit-learn compatible pipeline object.
+
+    Raises
+    ------
+    ValueError
+        If ``mode`` is not 'selected' or 'full'.
     """
-    # Defensive programming: strip whitespace and lower-case the mode to prevent errors
     if isinstance(mode, str):
         mode_clean = mode.strip().lower()
     else:
-        # If mode isn't even a string, use an invalid value to trigger the error
-        # or a safe default like "invalid"
         mode_clean = "invalid"
 
     if mode_clean == "selected":
-        # Assumes selected_features_pipeline is available in scope
         return selected_features_pipeline(model, selected_features)
     elif mode_clean == "full":
-        # Assumes full_pipeline is available in scope
         return full_pipeline(model)
     else:
-        # This is the line that was being hit with an unexpected value!
         raise ValueError(
             f"mode must be 'selected' or 'full', but received: '{mode}' ({type(mode).__name__})"
         )
 
 
-# ===== Simple evaluator (kept) =====
-def evaluate_model_auc(name, model, X, y, mode, selected_features=None, cv_splits=5):
+def evaluate_model_auc(
+    name: str,
+    model: BaseEstimator,
+    X: pd.DataFrame,
+    y: Union[pd.Series, np.ndarray],
+    mode: str,
+    selected_features: Optional[List[str]] = None,
+    cv_splits: int = 5,
+) -> Dict[str, Union[str, float]]:
     """
-    Evaluates a model using training AUC and cross-validation AUC.
+    Evaluates a model using training ROC-AUC and cross-validation ROC-AUC.
+
+    Parameters
+    ----------
+    name : str
+        The name of the model for identification.
+    model : BaseEstimator
+        The base estimator instance (e.g., LogisticRegression).
+    X : pd.DataFrame
+        The feature matrix.
+    y : Union[pd.Series, np.ndarray]
+        The target vector.
+    mode : str
+        The pipeline mode ('full' or 'selected').
+    selected_features : Optional[List[str]], optional
+        Features for the 'selected' pipeline mode. Default is None.
+    cv_splits : int, optional
+        The number of splits for Stratified K-Fold cross-validation. Default is 5.
+
+    Returns
+    -------
+    Dict[str, Union[str, float]]
+        A dictionary containing the model name, training AUC, mean CV AUC,
+        and standard deviation of CV AUC scores.
     """
     pipe = make_pipeline_for(model, mode, selected_features)
 
-    # Train AUC
     pipe.fit(X, y)
     try:
-        p = pipe.predict_proba(X)[:, 1]
+        p: np.ndarray = pipe.predict_proba(X)[:, 1]
     except AttributeError:
         p = pipe.decision_function(X)
         p = (pd.Series(p).rank(pct=True)).values
 
-    train_auc = roc_auc_score(y, p)
+    train_auc: float = roc_auc_score(y, p)
 
-    # CV AUC
     cv = StratifiedKFold(n_splits=cv_splits, shuffle=True, random_state=42)
-    cv_scores = cross_val_score(pipe, X, y, cv=cv, scoring="roc_auc", n_jobs=-1)
+    cv_scores: np.ndarray = cross_val_score(
+        pipe, X, y, cv=cv, scoring="roc_auc", n_jobs=-1
+    )
 
     return {
         "model": name,
@@ -89,13 +133,19 @@ def evaluate_model_auc(name, model, X, y, mode, selected_features=None, cv_split
     }
 
 
-# ===== Custom function to build model zoo (NEW) =====
-def build_model_zoo():
+def build_model_zoo() -> List[Tuple[str, BaseEstimator]]:
     """
     Creates and returns a list of (name, model_instance) tuples for various classifiers.
-    Conditionally includes LightGBM, XGBoost, and CatBoost if available.
+
+    Includes Logistic Regression and RandomForest, and conditionally includes
+    LightGBM, XGBoost, and CatBoost if their respective libraries are installed.
+
+    Returns
+    -------
+    List[Tuple[str, BaseEstimator]]
+        A list of tuples where each tuple is (model_name, model_instance).
     """
-    models = [
+    models: List[Tuple[str, BaseEstimator]] = [
         (
             "LogReg",
             LogisticRegression(
@@ -114,10 +164,7 @@ def build_model_zoo():
         ),
     ]
 
-    # Try LightGBM
     try:
-        from lightgbm import LGBMClassifier
-
         models.append(
             (
                 "LGBM",
@@ -136,10 +183,7 @@ def build_model_zoo():
     except Exception as e:
         print(f"[skip] LightGBM not available: {e}")
 
-    # Try XGBoost
     try:
-        from xgboost import XGBClassifier
-
         models.append(
             (
                 "XGB",
@@ -161,10 +205,7 @@ def build_model_zoo():
     except Exception as e:
         print(f"[skip] XGBoost not available: {e}")
 
-    # Try CatBoost
     try:
-        from catboost import CatBoostClassifier
-
         models.append(
             (
                 "CatBoost",
@@ -185,71 +226,94 @@ def build_model_zoo():
     return models
 
 
-# ---------- main optuna tuner (MODIFIED to use make_pipeline_for) ----------
-
-
-# ---------- main optuna tuner (MODIFIED to use make_pipeline_for) ----------
 def tune_with_optuna(
-    X,
-    y,
-    pipeline_mode="full",
-    selected_features=None,
-    model_type="lgbm",  # "lgbm" | "xgb" | "cat" | "logreg"
-    n_trials=40,
-    cv_splits=3,
-    subsample_frac=0.20,
-    random_state=42,
-    n_jobs=-1,
-    model_name=None,
-    results_store=None,
-    pipeline_selector=None,
-):
+    X: pd.DataFrame,
+    y: Union[pd.Series, np.ndarray],
+    pipeline_mode: str = "full",
+    selected_features: Optional[List[str]] = None,
+    model_type: str = "lgbm",
+    n_trials: int = 40,
+    cv_splits: int = 3,
+    subsample_frac: float = 0.20,
+    random_state: int = 42,
+    n_jobs: int = -1,
+    model_name: Optional[str] = None,
+    results_store: Optional[Dict[str, float]] = None,
+    pipeline_selector: Optional[Callable[..., Pipeline]] = None,
+) -> Dict[str, Any]:
     """
-    Performs hyperparameter tuning using Optuna for a specified model type.
+    Performs hyperparameter tuning using Optuna for a specified model type,
+    evaluating performance using cross-validated ROC-AUC on a subsampled dataset.
 
-    *Assumes pipeline_selector is set to make_pipeline_for*
+    Parameters
+    ----------
+    X : pd.DataFrame
+        The full feature matrix.
+    y : Union[pd.Series, np.ndarray]
+        The full target vector.
+    pipeline_mode : str, optional
+        The feature engineering pipeline mode ('full' or 'selected'). Default is 'full'.
+    selected_features : Optional[List[str]], optional
+        Features for the 'selected' pipeline mode. Default is None.
+    model_type : str, optional
+        The type of model to tune ('lgbm', 'xgb', 'cat', 'logreg'). Default is 'lgbm'.
+    n_trials : int, optional
+        The number of Optuna optimization trials. Default is 40.
+    cv_splits : int, optional
+        The number of cross-validation splits for evaluation within Optuna. Default is 3.
+    subsample_frac : float, optional
+        The fraction of data to use for tuning. If 1.0, uses all data. Default is 0.20.
+    random_state : int, optional
+        The random seed for reproducibility. Default is 42.
+    n_jobs : int, optional
+        Number of parallel jobs for cross-validation. Default is -1 (all available cores).
+    model_name : Optional[str], optional
+        A name to store the result in the ``results_store``. Default is None.
+    results_store : Optional[Dict[str, float]], optional
+        A dictionary to store the best score under ``model_name``. Default is None.
+    pipeline_selector : Optional[Callable[..., Pipeline]], optional
+        A function to build the pipeline, overriding ``make_pipeline_for``. Default is None.
+
+    Returns
+    -------
+    Dict[str, Any]
+        A dictionary containing the best CV score, best parameters, the fitted
+        best pipeline, the Optuna study object, and configuration details.
+
+    Raises
+    ------
+    ValueError
+        If ``model_type`` is not one of the allowed values.
     """
-    # For module encapsulation, define an alias/fallback for the external function
     if pipeline_selector is None:
         pipe_selector_func = make_pipeline_for
     else:
         pipe_selector_func = pipeline_selector
 
-    # ---- subsample once (or not) ----
     if subsample_frac < 1.0:
-        # NOTE: stratified_subsample must be available in the execution environment
         X_small, y_small = stratified_subsample(
             X, y, frac=subsample_frac, random_state=random_state
         )
     else:
-        # use incoming X, y as-is
         X_small, y_small = X, y
 
-    # ---- class stats for weight defaults ----
     y_small_ser = pd.Series(y_small)
     n_pos = int((y_small_ser == 1).sum())
     n_neg = int((y_small_ser == 0).sum())
     base_pos_weight = n_neg / max(n_pos, 1)
 
-    # ---- define objective ----
-    def objective(trial: optuna.Trial):
+    def objective(trial: optuna.Trial) -> float:
+        clf: BaseEstimator
 
-        # 1. Define Model Search Space based on model_type
         if model_type == "lgbm":
-            # Imports moved inside for local use
-            from lightgbm import LGBMClassifier
-
-            # Suggestion logic for LGBM
             extra = {"verbosity": -1}
             weight_mode = trial.suggest_categorical(
                 "weight_mode", ["none", "spw", "is_unbalance"]
             )
 
-            # Simplified for structure: actual params would be set here
             params = {
                 "n_estimators": trial.suggest_int("n_estimators", 100, 1000, step=100),
                 "learning_rate": trial.suggest_loguniform("learning_rate", 1e-3, 0.1),
-                # ... other LGBM suggestions ...
             }
             clf = LGBMClassifier(
                 objective="binary",
@@ -260,13 +324,9 @@ def tune_with_optuna(
             )
 
         elif model_type == "xgb":
-            from xgboost import XGBClassifier
-
-            # Simplified for structure: actual params would be set here
             params = {
                 "max_depth": trial.suggest_int("max_depth", 3, 10),
                 "learning_rate": trial.suggest_loguniform("learning_rate", 1e-3, 0.1),
-                # ... other XGB suggestions ...
             }
             clf = XGBClassifier(
                 objective="binary:logistic",
@@ -276,18 +336,13 @@ def tune_with_optuna(
             )
 
         elif model_type == "cat":
-            from catboost import CatBoostClassifier
-
-            # Simplified for structure: actual params would be set here
             params = {
                 "depth": trial.suggest_int("depth", 4, 10),
                 "learning_rate": trial.suggest_loguniform("learning_rate", 1e-3, 0.1),
-                # ... other CatBoost suggestions ...
             }
             clf = CatBoostClassifier(random_seed=random_state, verbose=0, **params)
 
         elif model_type == "logreg":
-            # LogReg hyperparameter suggestion
             solver = trial.suggest_categorical("solver", ["liblinear", "saga"])
             penalty = trial.suggest_categorical("penalty", ["l1", "l2"])
             C = trial.suggest_float("C", 1e-3, 100.0, log=True)
@@ -307,34 +362,27 @@ def tune_with_optuna(
                 "model_type must be one of: 'lgbm', 'xgb', 'cat', 'logreg'"
             )
 
-        # 2. Build Pipeline (Corrected for ValueError)
-        pipe = pipe_selector_func(
+        pipe: Pipeline = pipe_selector_func(
             model=clf,
-            mode=pipeline_mode,  # Uses the correct keyword 'mode'
+            mode=pipeline_mode,
             selected_features=selected_features,
         )
 
-        # 3. CV AUC Evaluation
         cv = StratifiedKFold(
             n_splits=cv_splits, shuffle=True, random_state=random_state
         )
-        scores = cross_val_score(
+        scores: np.ndarray = cross_val_score(
             pipe, X_small, y_small, cv=cv, scoring="roc_auc", n_jobs=n_jobs
         )
         return float(scores.mean())
 
-    # ---- run optuna ----
     study = optuna.create_study(direction="maximize")
     study.optimize(objective, n_trials=n_trials, show_progress_bar=False)
 
-    # ---- reconstruct best model and fit on the subsample ----
-    best_params = study.best_params.copy()
+    best_params: Dict[str, Any] = study.best_params.copy()
+    clf_best: BaseEstimator
 
-    # Reconstruction logic for clf_best based on model_type
     if model_type == "lgbm":
-        from lightgbm import LGBMClassifier
-
-        # Remove Optuna specific parameters like 'weight_mode' before passing to LGBM
         weight_mode = best_params.pop("weight_mode", "none")
         extra = {"verbosity": -1}
         clf_best = LGBMClassifier(
@@ -345,8 +393,6 @@ def tune_with_optuna(
             **extra,
         )
     elif model_type == "xgb":
-        from xgboost import XGBClassifier
-
         clf_best = XGBClassifier(
             objective="binary:logistic",
             random_state=random_state,
@@ -354,24 +400,20 @@ def tune_with_optuna(
             **best_params,
         )
     elif model_type == "cat":
-        from catboost import CatBoostClassifier
-
         clf_best = CatBoostClassifier(
             random_seed=random_state, verbose=0, **best_params
         )
-    else:  # logreg
+    else:
         clf_best = LogisticRegression(
             random_state=random_state, max_iter=2000, **best_params
         )
 
-    # 🌟 FINAL FIX: Correct the argument order for pipe_selector_func
-    # pipe_selector_func expects: (model, mode, selected_features)
-    best_pipe = pipe_selector_func(
+    best_pipe: Pipeline = pipe_selector_func(
         model=clf_best, mode=pipeline_mode, selected_features=selected_features
     )
     best_pipe.fit(X_small, y_small)
 
-    out = {
+    out: Dict[str, Any] = {
         "best_score_cv_auc": float(study.best_value),
         "best_params": study.best_params,
         "best_pipeline": best_pipe,
@@ -388,18 +430,32 @@ def tune_with_optuna(
 
 
 def plot_tuned_model_scores(
-    results_dict, title="Tuned models (CV ROC-AUC)", annotate=True
-):
-    """Vertical bar chart of best CV ROC-AUC per model_name in results_dict."""
+    results_dict: Dict[str, float],
+    title: str = "Tuned models (CV ROC-AUC)",
+    annotate: bool = True,
+) -> None:
+    """
+    Generates a vertical bar chart of the best CV ROC-AUC scores from tuning results.
+
+    Parameters
+    ----------
+    results_dict : Dict[str, float]
+        A dictionary where keys are model names and values are their best
+        cross-validation ROC-AUC scores.
+    title : str, optional
+        The title of the plot. Default is "Tuned models (CV ROC-AUC)".
+    annotate : bool, optional
+        If True, annotates the bars with their scores. Default is True.
+    """
     if not results_dict:
         print("No results to plot.")
         return
 
     items = sorted(results_dict.items(), key=lambda kv: kv[1], reverse=True)
-    labels = [k for k, _ in items]
-    scores = np.array([v for _, v in items], dtype=float)
+    labels: List[str] = [k for k, _ in items]
+    scores: np.ndarray = np.array([v for _, v in items], dtype=float)
 
-    x = np.arange(len(scores))
+    x: np.ndarray = np.arange(len(scores))
     colors = plt.colormaps["viridis"](np.linspace(0, 1, len(scores)))
 
     plt.figure(figsize=(8, 4.5))
@@ -416,25 +472,31 @@ def plot_tuned_model_scores(
     plt.show()
 
 
-import matplotlib.pyplot as plt
-import pandas as pd
-
-
-def plot_auc_cv_results(results_df: pd.DataFrame, title="Model comparison (ROC-AUC)"):
+def plot_auc_cv_results(
+    results_df: pd.DataFrame, title: str = "Model comparison (ROC-AUC)"
+) -> None:
     """
-    Expects columns: ['model', 'train_auc', 'cv_auc_mean', 'cv_auc_std'].
+    Plots a comparison of models showing Training AUC, Mean CV AUC, and CV AUC Standard Deviation.
+
+    Parameters
+    ----------
+    results_df : pd.DataFrame
+        DataFrame containing model evaluation results. Must have columns:
+        ['model', 'train_auc', 'cv_auc_mean', 'cv_auc_std'].
+    title : str, optional
+        The title of the plot. Default is "Model comparison (ROC-AUC)".
     """
     df = (
         results_df.copy()
         .sort_values("cv_auc_mean", ascending=False)
         .reset_index(drop=True)
     )
-    models = df["model"].tolist()
-    x = np.arange(len(models))
+    models: List[str] = df["model"].tolist()
+    x: np.ndarray = np.arange(len(models))
 
-    cv_mean = df["cv_auc_mean"].values
-    cv_std = df["cv_auc_std"].values
-    train = df["train_auc"].values
+    cv_mean: np.ndarray = df["cv_auc_mean"].values
+    cv_std: np.ndarray = df["cv_auc_std"].values
+    train: np.ndarray = df["train_auc"].values
 
     cmap = plt.cm.get_cmap("viridis")
     colors = [cmap(i / max(len(models) - 1, 1)) for i in range(len(models))]
@@ -452,7 +514,6 @@ def plot_auc_cv_results(results_df: pd.DataFrame, title="Model comparison (ROC-A
     )
     plt.plot(x, train, marker="o", linestyle="none", label="Train AUC", color="black")
 
-    # value labels on bars
     for xi, m, s in zip(x, cv_mean, cv_std):
         plt.text(
             xi,
@@ -464,7 +525,7 @@ def plot_auc_cv_results(results_df: pd.DataFrame, title="Model comparison (ROC-A
         )
 
     plt.xticks(x, models, rotation=0)
-    plt.ylim(0.5, 1.0)  # tweak if needed
+    plt.ylim(0.5, 1.0)
     plt.ylabel("ROC-AUC")
     plt.title(title)
     plt.legend(frameon=False)
@@ -473,24 +534,53 @@ def plot_auc_cv_results(results_df: pd.DataFrame, title="Model comparison (ROC-A
     plt.show()
 
 
-# Example:
-# ---- Find best threshold by CV ----
-def best_threshold_cv(model, X, y, cv_splits=5, grid=201, random_state=42):
+def best_threshold_cv(
+    model: BaseEstimator,
+    X: pd.DataFrame,
+    y: Union[pd.Series, np.ndarray],
+    cv_splits: int = 5,
+    grid: int = 201,
+    random_state: int = 42,
+) -> Tuple[float, float]:
+    """
+    Finds the optimal classification probability threshold that maximizes the F1 score
+    using Stratified K-Fold cross-validation.
+
+    Parameters
+    ----------
+    model : BaseEstimator
+        A fitted model/pipeline that has a ``predict_proba`` method.
+    X : pd.DataFrame
+        The feature matrix.
+    y : Union[pd.Series, np.ndarray]
+        The target vector.
+    cv_splits : int, optional
+        The number of cross-validation splits. Default is 5.
+    grid : int, optional
+        The number of threshold values (0 to 1) to check. Default is 201.
+    random_state : int, optional
+        The random seed for the cross-validation splitter. Default is 42.
+
+    Returns
+    -------
+    Tuple[float, float]
+        The optimal threshold and the corresponding cross-validated F1 score.
+    """
     cv = StratifiedKFold(n_splits=cv_splits, shuffle=True, random_state=random_state)
-    thresholds = np.linspace(0, 1, grid)
-    scores = np.zeros_like(thresholds)
+    thresholds: np.ndarray = np.linspace(0, 1, grid)
+    scores: np.ndarray = np.zeros_like(thresholds, dtype=float)
 
     for train_idx, val_idx in cv.split(X, y):
         X_tr, X_val = X.iloc[train_idx], X.iloc[val_idx]
         y_tr, y_val = y.iloc[train_idx], y.iloc[val_idx]
 
         model.fit(X_tr, y_tr)
-        p = model.predict_proba(X_val)[:, 1]
+        p: np.ndarray = model.predict_proba(X_val)[:, 1]
 
         for i, t in enumerate(thresholds):
-            y_pred = (p >= t).astype(int)
+            y_pred: np.ndarray = (p >= t).astype(int)
             scores[i] += f1_score(y_val, y_pred)
 
     scores /= cv_splits
-    best_i = scores.argmax()
+    best_i: int = scores.argmax()
     return float(thresholds[best_i]), float(scores[best_i])

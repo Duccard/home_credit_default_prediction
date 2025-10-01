@@ -1,3 +1,4 @@
+from __future__ import annotations
 import os
 import joblib
 import numpy as np
@@ -6,24 +7,21 @@ from typing import Any, Dict, List, Optional, Union
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-# -------- Config (env-overridable) --------
 MODEL_PATH = os.getenv("MODEL_PATH", "models/final_ensemble_softvote_pipeline")
 THRESHOLD = float(os.getenv("THRESHOLD", "0.15"))
-POS_LABEL_ENV = os.getenv("POS_LABEL", None)  # e.g., "1" or "bad"
+POS_LABEL_ENV = os.getenv("POS_LABEL", None)
 
-# -------- Load model once --------
 model = joblib.load(MODEL_PATH)
 
 
-# -------- Helper functions --------
-def _feature_order(m) -> Optional[List[str]]:
+def _feature_order(m: Any) -> Optional[List[str]]:
     """
     Try to recover the original training feature order to align incoming rows.
     Works for sklearn estimators/pipelines that store feature_names_in_.
     """
     if hasattr(m, "feature_names_in_"):
         return list(m.feature_names_in_)
-    if hasattr(m, "named_steps"):  # sklearn Pipeline
+    if hasattr(m, "named_steps"):
         last = list(m.named_steps.values())[-1]
         if hasattr(last, "feature_names_in_"):
             return list(last.feature_names_in_)
@@ -44,7 +42,7 @@ def _ensure_df(records: Union[Dict[str, Any], List[Dict[str, Any]]]) -> pd.DataF
     return df
 
 
-def _positive_proba(m, X: pd.DataFrame) -> np.ndarray:
+def _positive_proba(m: Any, X: pd.DataFrame) -> np.ndarray:
     """
     Return probability of the positive class P(y==positive).
     Positive class is chosen by (in order):
@@ -54,8 +52,7 @@ def _positive_proba(m, X: pd.DataFrame) -> np.ndarray:
     """
     proba = m.predict_proba(X)
 
-    # Find classes_ on model or final pipeline step
-    classes = getattr(m, "classes_", None)
+    classes: Optional[np.ndarray] = getattr(m, "classes_", None)
     if classes is None and hasattr(m, "named_steps"):
         last = list(m.named_steps.values())[-1]
         classes = getattr(last, "classes_", None)
@@ -64,14 +61,12 @@ def _positive_proba(m, X: pd.DataFrame) -> np.ndarray:
         return proba[:, -1]
 
     if POS_LABEL_ENV is not None:
-        # exact match first, then string match
         try:
             idx = int(np.where(classes == POS_LABEL_ENV)[0][0])
         except Exception:
             idx = int(np.where(classes.astype(str) == str(POS_LABEL_ENV))[0][0])
         return proba[:, idx]
 
-    # default heuristic: prefer class "1" if present
     try:
         idx = int(np.where(classes.astype(str) == "1")[0][0])
         return proba[:, idx]
@@ -84,19 +79,17 @@ def _decide(p: np.ndarray, thr: float) -> np.ndarray:
     return (p >= thr).astype(int)
 
 
-# -------- API Schemas --------
 class PredictRequest(BaseModel):
     records: Union[Dict[str, Any], List[Dict[str, Any]]]
-    threshold: Optional[float] = None  # per-request override (optional)
+    threshold: Optional[float] = None
 
 
 class PredictResponse(BaseModel):
     threshold: float
     n: int
-    predictions: List[Dict[str, Any]]  # each: {"proba": float, "decision": int}
+    predictions: List[Dict[str, Any]]
 
 
-# -------- FastAPI App & Endpoints --------
 app = FastAPI(title="Model API", version="1.0.0")
 
 

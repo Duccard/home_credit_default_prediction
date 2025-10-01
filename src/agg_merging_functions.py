@@ -1,13 +1,27 @@
+from __future__ import annotations
 import pandas as pd
 import unicodedata
 from difflib import get_close_matches
+import numpy as np
 import re
-import pandas as pd
-import unicodedata
-from difflib import get_close_matches
+from typing import List, Tuple, Dict, Any, Union
 
 
-def _normalize_col(name: str) -> str:
+def _normalize_col(name: Union[str, Any]) -> str:
+    """
+    Normalizes a column name by removing special characters, normalizing Unicode,
+    replacing spaces with underscores, and converting to uppercase.
+
+    Parameters
+    ----------
+    name : Union[str, Any]
+        The column name to normalize.
+
+    Returns
+    -------
+    str
+        The normalized column name.
+    """
     if not isinstance(name, str):
         name = str(name)
     name = name.replace("\ufeff", "")
@@ -17,12 +31,45 @@ def _normalize_col(name: str) -> str:
 
 
 def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Applies column normalization to a DataFrame's columns.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The input DataFrame.
+
+    Returns
+    -------
+    pd.DataFrame
+        A copy of the DataFrame with normalized column names.
+    """
     df = df.copy()
     df.columns = [_normalize_col(c) for c in df.columns]
     return df
 
 
 def _detect_id_column(df: pd.DataFrame, preferred: str | None = None) -> str:
+    """
+    Detects the main ID column (e.g., SK_ID_CURR) in a DataFrame.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The input DataFrame with normalized columns.
+    preferred : str | None, optional
+        A preferred column name (already normalized). Defaults to None.
+
+    Returns
+    -------
+    str
+        The name of the detected ID column.
+
+    Raises
+    ------
+    KeyError
+        If no suitable ID column is found.
+    """
     cols = list(df.columns)
     if preferred:
         cand = _normalize_col(preferred)
@@ -51,15 +98,32 @@ def aggregate_bureau(
     df: pd.DataFrame,
     id_col: str | None = "SK_ID_CURR",
     prefix: str = "BUREAU",
-    numeric_stats: list[str] = ["mean", "sum", "min", "max"],
+    numeric_stats: List[str] = ["mean", "sum", "min", "max"],
 ) -> pd.DataFrame:
     """
-    Robust aggregation for bureau-like tables:
-      - Auto-normalizes column names.
-      - Auto-detects ID column if not found.
-      - Numeric cols -> mean/sum/min/max (configurable)
-      - Categorical cols -> one-hot counts
-      - Adds total row count per ID
+    Robust aggregation for bureau-like tables (e.g., bureau.csv) to a single row
+    per primary customer ID.
+
+    Features generated:
+      - Row count per ID.
+      - Numeric columns: mean, sum, min, max (configurable).
+      - Categorical columns: one-hot counts (sum of dummies).
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The bureau-like data to aggregate.
+    id_col : str | None, optional
+        The name of the primary ID column (will be normalized/detected). Defaults to "SK_ID_CURR".
+    prefix : str, optional
+        Prefix for the newly generated features. Defaults to "BUREAU".
+    numeric_stats : List[str], optional
+        List of aggregation functions for numeric columns. Defaults to ["mean", "sum", "min", "max"].
+
+    Returns
+    -------
+    pd.DataFrame
+        Aggregated features with one row per detected primary ID.
     """
     df = _normalize_columns(df)
 
@@ -80,12 +144,9 @@ def aggregate_bureau(
     if num_cols:
         num_aggs = {col: numeric_stats for col in num_cols}
         num_agg = df.groupby(id_col_final).agg(num_aggs).reset_index()
-        flat_cols = [id_col_final]
-        for col, stat in [
-            (c0, c1) for (c0, c1) in num_agg.columns if c0 != id_col_final
-        ]:
-            flat_cols.append(f"{prefix}_{col}_{stat}".upper())
-        num_agg.columns = [id_col_final] + flat_cols[1:]
+        num_agg.columns = [
+            id_col_final,
+        ] + [f"{prefix}_{c0}_{c1}".upper() for c0, c1 in num_agg.columns[1:]]
     else:
         num_agg = df[[id_col_final]].drop_duplicates().copy()
 
@@ -115,28 +176,42 @@ def aggregate_bureau(
     return out
 
 
-import pandas as pd
-
-
 def aggregate_bureau_balance(
     bb_df: pd.DataFrame,
     prefix: str = "BB",
     add_recent_windows: bool = True,
-    windows: tuple[int, ...] = (6, 12),
+    windows: Tuple[int, ...] = (6, 12),
 ) -> pd.DataFrame:
     """
-    Collapse bureau_balance to 1 row per SK_ID_BUREAU:
-      - {prefix}_ROWS_COUNT
-      - {prefix}_MONTHS_BALANCE_MIN / MAX / MEAN
-      - one-hot counts of STATUS (0..5, 'C', 'X')
-      - optional recent windows (e.g., L6M, L12M) one-hot counts by STATUS
+    Collapses bureau_balance.csv (BB) to 1 row per SK_ID_BUREAU.
+
+    Features generated:
+      - Row count, MONTHS_BALANCE stats (min, max, mean).
+      - Full-history one-hot counts of STATUS (0..5, 'C', 'X').
+      - Optional: Recent window (e.g., L6M, L12M) one-hot counts by STATUS.
+
+    Parameters
+    ----------
+    bb_df : pd.DataFrame
+        The bureau_balance data.
+    prefix : str, optional
+        Prefix for the newly generated features. Defaults to "BB".
+    add_recent_windows : bool, optional
+        Whether to calculate features for recent time windows. Defaults to True.
+    windows : Tuple[int, ...], optional
+        List of window sizes (in months) if `add_recent_windows` is True. Defaults to (6, 12).
+
+    Returns
+    -------
+    pd.DataFrame
+        Aggregated features with one row per SK_ID_BUREAU.
     """
     bb = _normalize_columns(bb_df)
     required = {"SK_ID_BUREAU", "MONTHS_BALANCE", "STATUS"}
     missing = required - set(bb.columns)
     if missing:
         raise KeyError(
-            f"bureau_balance missing: {missing}. Have: {bb.columns.tolist()}"
+            f"bureau_balance missing required columns: {missing}. Have: {bb.columns.tolist()}"
         )
 
     base = (
@@ -185,15 +260,34 @@ def aggregate_pos_cash(
     pos_df: pd.DataFrame,
     id_col: str = "SK_ID_CURR",
     prefix: str = "POS",
-    numeric_stats: list[str] = ["mean", "sum", "min", "max"],
+    numeric_stats: List[str] = ["mean", "sum", "min", "max"],
 ) -> pd.DataFrame:
     """
-    Aggregate POS_CASH_balance.csv to 1 row per SK_ID_CURR:
-      - Row count
-      - Numeric cols -> mean/sum/min/max
-      - Categorical cols -> one-hot counts
+    Aggregate POS_CASH_balance.csv to 1 row per SK_ID_CURR.
+
+    Features generated:
+      - Row count per ID.
+      - Numeric columns: mean, sum, min, max (configurable).
+      - Categorical columns: one-hot counts (sum of dummies).
+
+    Parameters
+    ----------
+    pos_df : pd.DataFrame
+        The POS_CASH_balance data.
+    id_col : str, optional
+        The primary ID column name. Defaults to "SK_ID_CURR".
+    prefix : str, optional
+        Prefix for the newly generated features. Defaults to "POS".
+    numeric_stats : List[str], optional
+        List of aggregation functions for numeric columns. Defaults to ["mean", "sum", "min", "max"].
+
+    Returns
+    -------
+    pd.DataFrame
+        Aggregated features with one row per SK_ID_CURR.
     """
     pos = _normalize_columns(pos_df)
+    id_col = _normalize_col(id_col)
 
     if id_col not in pos.columns:
         raise KeyError(
@@ -214,10 +308,9 @@ def aggregate_pos_cash(
     if num_cols:
         num_aggs = {col: numeric_stats for col in num_cols}
         num_agg = pos.groupby(id_col).agg(num_aggs).reset_index()
-        flat_cols = [id_col]
-        for col, stat in [(c0, c1) for (c0, c1) in num_agg.columns if c0 != id_col]:
-            flat_cols.append(f"{prefix}_{col}_{stat}".upper())
-        num_agg.columns = flat_cols
+        num_agg.columns = [
+            id_col,
+        ] + [f"{prefix}_{c0}_{c1}".upper() for c0, c1 in num_agg.columns[1:]]
     else:
         num_agg = pos[[id_col]].drop_duplicates().copy()
 
@@ -240,9 +333,30 @@ def aggregate_pos_cash(
 
 
 def aggregate_credit_card_balance(ccb: pd.DataFrame) -> pd.DataFrame:
-    """Aggregate credit_card_balance.csv to SK_ID_CURR-level features."""
+    """
+    Aggregate credit_card_balance.csv to SK_ID_CURR-level features.
+
+    Features generated:
+      - Various statistics (min, max, mean, size) for balance amounts, limits,
+        drawings, payments, and DPD (Days Past Due).
+
+    Parameters
+    ----------
+    ccb : pd.DataFrame
+        Raw credit_card_balance data.
+
+    Returns
+    -------
+    pd.DataFrame
+        Aggregated features with one row per SK_ID_CURR.
+    """
 
     c = ccb.copy()
+    c = _normalize_columns(c)
+    if "SK_ID_CURR" not in c.columns:
+        raise KeyError(
+            "SK_ID_CURR not found in credit_card_balance after normalization."
+        )
 
     grp = c.groupby("SK_ID_CURR", as_index=True)
 
@@ -263,6 +377,7 @@ def aggregate_credit_card_balance(ccb: pd.DataFrame) -> pd.DataFrame:
         "SK_DPD": ["mean", "max"],
         "SK_DPD_DEF": ["mean", "max"],
     }
+    # Filter spec to only include columns present in the DataFrame
     agg_spec = {k: v for k, v in agg_spec.items() if k in c.columns}
 
     agg = grp.agg(agg_spec)
@@ -272,11 +387,7 @@ def aggregate_credit_card_balance(ccb: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-import pandas as pd
-import numpy as np
-
-
-def _safe_ratio(numer, denom):
+def _safe_ratio(numer: pd.Series, denom: pd.Series) -> pd.Series:
     """
     Safely compute ratio = numer / denom.
 
@@ -300,6 +411,12 @@ def aggregate_installments_payments(ins: pd.DataFrame) -> pd.DataFrame:
     """
     Aggregate installments_payments.csv to SK_ID_CURR-level features.
 
+    Features generated include:
+      - Payment differences (over/under-payment) and ratios (paid vs. due).
+      - Days difference (late/early payment days).
+      - Counts and various statistics (mean, min, max, sum) of installment numbers,
+        days, and amounts.
+
     Parameters
     ----------
     ins : pd.DataFrame
@@ -308,14 +425,14 @@ def aggregate_installments_payments(ins: pd.DataFrame) -> pd.DataFrame:
     Returns
     -------
     pd.DataFrame
-        One row per SK_ID_CURR with aggregated statistics:
-          - Counts and max of installments
-          - Mean/min/max of scheduled vs. actual payment days
-          - Sums/means of installment amounts and payments
-          - Payment differences (over/under-payment)
-          - Ratios (paid vs. due, days late/early)
+        One row per SK_ID_CURR with aggregated statistics.
     """
     i = ins.copy()
+    i = _normalize_columns(i)
+    if "SK_ID_CURR" not in i.columns:
+        raise KeyError(
+            "SK_ID_CURR not found in installments_payments after normalization."
+        )
 
     if {"AMT_PAYMENT", "AMT_INSTALMENT"}.issubset(i.columns):
         i["PAYMENT_DIFF"] = i["AMT_PAYMENT"] - i["AMT_INSTALMENT"]
@@ -344,13 +461,36 @@ def aggregate_installments_payments(ins: pd.DataFrame) -> pd.DataFrame:
     return agg.reset_index()
 
 
-def safe_merge(base, *blocks):
+def safe_merge(base: pd.DataFrame, *blocks: Tuple[pd.DataFrame | None]) -> pd.DataFrame:
+    """
+    Safely merges a base DataFrame with multiple feature blocks on 'SK_ID_CURR',
+    handling duplicate column names in the blocks by renaming them.
+
+    Parameters
+    ----------
+    base : pd.DataFrame
+        The primary DataFrame (e.g., application_train/test). Must have 'SK_ID_CURR'.
+    *blocks : Tuple[pd.DataFrame | None]
+        Feature DataFrames to merge.
+
+    Returns
+    -------
+    pd.DataFrame
+        The merged DataFrame.
+    """
     out = base.copy()
     for i, blk in enumerate(blocks, start=1):
         if blk is None or blk.empty:
             continue
+        if "SK_ID_CURR" not in blk.columns:
+            raise KeyError(
+                f"Feature block {i} is missing the required 'SK_ID_CURR' column for merging."
+            )
+
         dupes = set(out.columns) & set(blk.columns) - {"SK_ID_CURR"}
+
         if dupes:
-            blk = blk.rename(columns={c: f"{c}__blk{i}" for c in dupes})
+            blk = blk.rename(columns={c: f"{c}__BLK{i}" for c in dupes})
+
         out = out.merge(blk, on="SK_ID_CURR", how="left")
     return out

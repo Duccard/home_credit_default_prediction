@@ -1,30 +1,69 @@
+from __future__ import annotations
 from sklearn.model_selection import StratifiedKFold
 from sklearn.inspection import permutation_importance
+from sklearn.base import BaseEstimator
 import numpy as np
 import pandas as pd
+import matplotlib.pyplot as plt
+from typing import List, Tuple, Dict, Any, Union, Callable
 
 
-def cv_permutation_importance(pipe, X, y, n_splits=5, n_repeats=5, random_state=42):
+def cv_permutation_importance(
+    pipe: BaseEstimator,
+    X: pd.DataFrame,
+    y: Union[pd.Series, np.ndarray],
+    n_splits: int = 5,
+    n_repeats: int = 5,
+    random_state: int = 42,
+) -> pd.DataFrame:
     """
-    Fit pipeline on each fold, compute permutation importance on that fold's
-    validation split, then average importances across folds.
-    Returns a DataFrame with mean and std drop in AUC per feature.
+    Fits a pipeline on each cross-validation fold's training set, computes
+    permutation importance on the corresponding validation set, and then
+    averages the importances across all folds.
+
+    Parameters
+    ----------
+    pipe : BaseEstimator
+        The scikit-learn pipeline or model with `fit` and `predict` methods.
+    X : pd.DataFrame
+        The feature matrix.
+    y : Union[pd.Series, np.ndarray]
+        The target vector.
+    n_splits : int, optional
+        The number of stratified cross-validation folds. Defaults to 5.
+    n_repeats : int, optional
+        The number of times to permute a feature. Defaults to 5.
+    random_state : int, optional
+        The random seed for StratifiedKFold and for the base permutation
+        (will be augmented by fold number). Defaults to 42.
+
+    Returns
+    -------
+    pd.DataFrame
+        A DataFrame with the mean and standard deviation of the importance (AUC drop)
+        across folds for each feature, sorted by mean drop descending.
+        Columns: ['feature', 'mean_drop', 'std_drop'].
+
+    Notes
+    -----
+    This function expects the pipeline to have an encoder named 'enc' if feature
+    names are transformed and needed for proper reporting.
     """
     kf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
-    rows = []
+    rows: List[pd.DataFrame] = []
 
     for fold, (tr_idx, va_idx) in enumerate(kf.split(X, y), 1):
         X_tr, X_va = X.iloc[tr_idx], X.iloc[va_idx]
         y_tr, y_va = y.iloc[tr_idx], y.iloc[va_idx]
 
-        # fit on train fold
         pipe.fit(X_tr, y_tr)
 
-        # get final feature names after encoder
-        enc = pipe.named_steps["enc"]
-        feat_names = enc.get_feature_names_out()
+        try:
+            enc = pipe.named_steps["enc"]
+            feat_names = enc.get_feature_names_out()
+        except (KeyError, AttributeError):
+            feat_names = X_va.columns.to_numpy()
 
-        # permutation importance on validation fold
         r = permutation_importance(
             estimator=pipe,
             X=X_va,
@@ -37,7 +76,7 @@ def cv_permutation_importance(pipe, X, y, n_splits=5, n_repeats=5, random_state=
             {
                 "feature": feat_names,
                 "fold": fold,
-                "import_mean": r.importances_mean,  # mean AUC drop
+                "import_mean": r.importances_mean,
                 "import_std": r.importances_std,
             }
         )
@@ -53,30 +92,25 @@ def cv_permutation_importance(pipe, X, y, n_splits=5, n_repeats=5, random_state=
     return agg
 
 
-import numpy as np
-import pandas as pd
-from sklearn.inspection import permutation_importance
-from sklearn.model_selection import StratifiedKFold
-
-
 def fast_cv_permutation_importance(
-    estimator,
-    X,
-    y,
-    cv=5,
-    scoring="roc_auc",
-    n_repeats=5,
-    random_state=42,
-    n_jobs=-1,
+    estimator: BaseEstimator,
+    X: pd.DataFrame,
+    y: Union[pd.Series, np.ndarray],
+    cv: int = 5,
+    scoring: Union[str, Callable] = "roc_auc",
+    n_repeats: int = 5,
+    random_state: int = 42,
+    n_jobs: int = -1,
 ) -> pd.DataFrame:
     """
-    Compute permutation importances across cross-validation folds efficiently.
-    The estimator is fitted once per fold, and permutation importance is averaged.
+    Computes permutation importances across cross-validation folds efficiently.
+    The estimator is fitted once per fold, and permutation importance is
+    computed on the validation set, then averaged across folds.
 
     Parameters
     ----------
-    estimator : sklearn estimator (pipeline or model)
-        Model with fit/predict methods.
+    estimator : BaseEstimator
+        Model with fit/predict methods (pipeline or model).
     X : pd.DataFrame or np.ndarray
         Feature matrix.
     y : pd.Series or np.ndarray
@@ -90,21 +124,21 @@ def fast_cv_permutation_importance(
     random_state : int, default=42
         Random seed for reproducibility.
     n_jobs : int, default=-1
-        Parallel jobs for permutation_importance.
+        Parallel jobs for `permutation_importance`.
 
     Returns
     -------
     pd.DataFrame
         DataFrame with mean importance and std across folds, sorted descending.
+        Columns: ['feature', 'mean', 'std'].
     """
     skf = StratifiedKFold(n_splits=cv, shuffle=True, random_state=random_state)
-    all_importances = []
+    all_importances: List[pd.DataFrame] = []
 
     for fold, (train_idx, test_idx) in enumerate(skf.split(X, y), 1):
         X_train, X_test = X.iloc[train_idx], X.iloc[test_idx]
         y_train, y_test = y.iloc[train_idx], y.iloc[test_idx]
 
-        # fit once per fold
         estimator.fit(X_train, y_train)
         r = permutation_importance(
             estimator,
@@ -117,7 +151,7 @@ def fast_cv_permutation_importance(
         )
         df_fold = pd.DataFrame(
             {
-                "feature": X.columns,
+                "feature": X_test.columns.to_numpy(),
                 "importance": r.importances_mean,
                 "fold": fold,
             }
@@ -134,19 +168,35 @@ def fast_cv_permutation_importance(
     return summary
 
 
-import matplotlib.pyplot as plt
+def plot_cv_permutation_importance(
+    df_imp: pd.DataFrame, top_n: int = 25, title: str | None = None
+) -> Tuple[plt.Figure, plt.Axes]:
+    """
+    Plots the mean permutation importance scores (e.g., mean AUC drop) for the top N features.
 
+    Parameters
+    ----------
+    df_imp : pd.DataFrame
+        DataFrame containing feature importances, typically the output of
+        `cv_permutation_importance` or `fast_cv_permutation_importance`.
+    top_n : int, optional
+        The number of top features to display. Defaults to 25.
+    title : str | None, optional
+        The title of the plot. Defaults to an auto-generated title.
 
-import matplotlib.pyplot as plt
-import numpy as np
-import pandas as pd
+    Returns
+    -------
+    Tuple[plt.Figure, plt.Axes]
+        The figure and axes objects of the plot.
 
-
-def plot_cv_permutation_importance(df_imp, top_n=25, title=None):
+    Raises
+    ------
+    KeyError
+        If the required columns ('feature' and an 'importance' column) are not found.
+    """
     df = df_imp.copy()
 
-    # --- Normalize column names ---
-    colmap = {}
+    colmap: Dict[str, str] = {}
     if "importance" not in df.columns and "mean" in df.columns:
         colmap["mean"] = "importance"
     if "importances_mean" in df.columns:
@@ -154,27 +204,24 @@ def plot_cv_permutation_importance(df_imp, top_n=25, title=None):
     if "features" in df.columns and "feature" not in df.columns:
         colmap["features"] = "feature"
 
-    # If feature is index, move it to a column
     if "feature" not in df.columns and df.index.dtype == "O":
-        df = df.reset_index().rename(columns={df.columns[0]: "feature"})
+        df = df.reset_index().rename(columns={df.index.name or "index": "feature"})
     df = df.rename(columns=colmap)
 
-    # Safety: required cols
     if "feature" not in df.columns or "importance" not in df.columns:
         raise KeyError(
             "Input must have columns ['feature', 'importance'] "
-            "(or provide 'mean'/'importances_mean' to be auto-mapped)."
+            "(or provide 'mean'/'importances_mean' to be auto-mapped). "
+            f"Available columns: {list(df_imp.columns)}"
         )
 
-    # Sort, trim, reverse for top-at-top plotting
-    top = df.sort_values("importance", ascending=False).head(top_n).iloc[::-1]
+    df = df.sort_values("importance", ascending=False).reset_index(drop=True)
+    top = df.head(top_n).iloc[::-1]
 
-    # Plot
     fig, ax = plt.subplots(figsize=(8, 0.35 * len(top) + 1))
     cmap = plt.cm.get_cmap("viridis_r", len(top))
     ax.barh(top["feature"], top["importance"], color=cmap(range(len(top))))
 
-    # Annotate bars with mean values
     for i, imp in enumerate(top["importance"]):
         ax.text(imp + 1e-6, i, f"{imp:.3f}", va="center", fontsize=8)
 
@@ -185,53 +232,63 @@ def plot_cv_permutation_importance(df_imp, top_n=25, title=None):
     )
     ax.grid(axis="x", alpha=0.2)
 
-    # Remove top/right spines
     ax.spines[["top", "right"]].set_visible(False)
 
     plt.tight_layout()
     return fig, ax
 
 
-import numpy as np
-import pandas as pd
-
-
 def get_topk_features(
     df_imp: pd.DataFrame,
     k: int = 70,
     use_abs: bool = False,
-    feature_col_candidates=("feature", "features"),
-    importance_col_candidates=(
+    feature_col_candidates: Tuple[str, ...] = ("feature", "features"),
+    importance_col_candidates: Tuple[str, ...] = (
         "importance",
         "importances_mean",
         "mean",
         "weight",
         "value",
+        "mean_drop",
     ),
-) -> tuple:
+) -> Tuple[Tuple[str, ...], pd.DataFrame]:
     """
-    Return Top-K feature names as a tuple, robust to different column names.
+    Returns the Top-K feature names as a tuple, robust to different column names
+    in the input importance DataFrame.
 
     Parameters
     ----------
-    df_imp : DataFrame with at least a feature column and an importance-like column.
-    k : how many to return (clips to available rows).
-    use_abs : rank by absolute importance if True.
-    feature_col_candidates : ordered candidates for the feature column.
-    importance_col_candidates : ordered candidates for the importance column.
+    df_imp : pd.DataFrame
+        DataFrame with at least a feature column and an importance-like column.
+    k : int, optional
+        The number of top features to return (clipped to available rows). Defaults to 70.
+    use_abs : bool, optional
+        If True, ranks features by the absolute value of importance. Defaults to False.
+    feature_col_candidates : Tuple[str, ...], optional
+        Ordered candidates for the feature column name.
+    importance_col_candidates : Tuple[str, ...], optional
+        Ordered candidates for the importance column name.
 
     Returns
     -------
-    TOPK : tuple[str] of feature names (sklearn clone-safe)
-    dfi  : normalized DataFrame with columns ['feature','importance',('abs_importance' if use_abs)]
+    Tuple[Tuple[str, ...], pd.DataFrame]
+        A tuple containing:
+        1. TOPK: A tuple of the top K feature names.
+        2. dfi: The normalized DataFrame with columns ['feature', 'importance', ...].
+
+    Raises
+    ------
+    KeyError
+        If neither a feature nor an importance column can be located.
     """
     dfi = df_imp.copy()
 
-    # ---- locate columns ----
     feat_col = next((c for c in feature_col_candidates if c in dfi.columns), None)
     if feat_col is None:
-        # if features were the index, rescue them
-        dfi = dfi.reset_index().rename(columns={"index": "feature"})
+        if dfi.index.name is None:
+            dfi = dfi.reset_index().rename(columns={"index": "feature"})
+        else:
+            dfi = dfi.reset_index().rename(columns={dfi.index.name: "feature"})
         feat_col = "feature"
 
     imp_col_src = next((c for c in importance_col_candidates if c in dfi.columns), None)
@@ -241,13 +298,12 @@ def get_topk_features(
             f"Available: {list(dfi.columns)}"
         )
 
-    # ---- normalize columns ----
     dfi = dfi.rename(columns={feat_col: "feature", imp_col_src: "importance"})
-    # keep only relevant cols if present
-    keep = ["feature", "importance"] + [c for c in ("std",) if c in dfi.columns]
-    dfi = dfi[keep]
+    keep = ["feature", "importance"] + [
+        c for c in ("std", "std_drop") if c in dfi.columns
+    ]
+    dfi = dfi[[c for c in keep if c in dfi.columns]]
 
-    # ---- clean & rank ----
     dfi = dfi.replace([np.inf, -np.inf], np.nan).dropna(subset=["importance"])
     if use_abs:
         dfi["abs_importance"] = dfi["importance"].abs()
@@ -255,12 +311,10 @@ def get_topk_features(
     else:
         rank_col = "importance"
 
-    # in case of duplicate feature rows, keep the best-ranked
     dfi = dfi.sort_values(rank_col, ascending=False).drop_duplicates(
         "feature", keep="first"
     )
 
-    # ---- extract Top-K ----
     k = min(k, len(dfi))
     topk = dfi.head(k)["feature"].tolist()
     return tuple(topk), dfi

@@ -1,25 +1,24 @@
-# =========================
-# FULL PIPELINE with Feature Engineering (fragmentation-safe)
-# =========================
+from __future__ import annotations
 import numpy as np
 import pandas as pd
-
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer, make_column_selector
 from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from typing import List, Tuple, Dict, Any, Union, Callable
 
 
-# -------- Minimal, clone-safe cleaner --------
 class FullPipelineCleaner(BaseEstimator, TransformerMixin):
     """
-    Clone-safe preprocessing to avoid leakage & schema drift:
-      - Standardize target name if present (APP_TARGET -> TARGET)
-      - DAYS_* -> *_YEARS (365243 -> NaN), optionally drop raw DAYS_*
-      - Optional missing-value flags (for cols that have NaNs in train)
-      - Clip 'money-like' extremes by train quantiles
-      - Freeze column order to keep train/val in sync
+    A clone-safe preprocessing step to prevent data leakage and schema drift.
+
+    Steps include:
+      - Standardizing target column name (if present).
+      - Converting `DAYS_*` columns to `*_YEARS` (treating 365243 as NaN).
+      - Creating missing-value flags for columns with NaNs in training data.
+      - Clipping 'money-like' numeric extremes based on train quantiles.
+      - Enforcing column order alignment after transformation.
     """
 
     def __init__(
@@ -36,13 +35,11 @@ class FullPipelineCleaner(BaseEstimator, TransformerMixin):
         self.clip_lower_q = clip_lower_q
         self.clip_upper_q = clip_upper_q
 
-        # learned state
-        self._fitted_day_cols_ = []
-        self._flag_cols_ = []
-        self._clip_bounds_ = {}
-        self._columns_after_fit_ = None
+        self._fitted_day_cols_: List[str] = []
+        self._flag_cols_: List[str] = []
+        self._clip_bounds_: Dict[str, Tuple[float | None, float | None]] = {}
+        self._columns_after_fit_: Union[List[str], None] = None
 
-    # ---- helpers ----
     @staticmethod
     def _standardize_target(df: pd.DataFrame) -> pd.DataFrame:
         if "APP_TARGET" in df.columns and "TARGET" not in df.columns:
@@ -79,7 +76,6 @@ class FullPipelineCleaner(BaseEstimator, TransformerMixin):
     def _add_missing_flags(self, df: pd.DataFrame) -> pd.DataFrame:
         if not self._flag_cols_:
             return df
-        # batch-add flags to avoid fragmentation
         new_cols = {
             f"{c}_isna": df[c].isna().astype("int8")
             for c in self._flag_cols_
@@ -89,7 +85,6 @@ class FullPipelineCleaner(BaseEstimator, TransformerMixin):
             df = pd.concat([df, pd.DataFrame(new_cols, index=df.index)], axis=1)
         return df
 
-    # ---- fit / transform ----
     def fit(self, X: pd.DataFrame, y=None):
         df = X.copy()
         df = self._standardize_target(df)
@@ -106,7 +101,6 @@ class FullPipelineCleaner(BaseEstimator, TransformerMixin):
             ]
             df = self._add_missing_flags(df)
 
-        # learn clipping bounds on money-like numeric columns
         self._clip_bounds_.clear()
         for c in df.columns:
             if pd.api.types.is_numeric_dtype(df[c]) and self._is_money_like(c):
@@ -133,7 +127,6 @@ class FullPipelineCleaner(BaseEstimator, TransformerMixin):
         df = self._ensure_years_placeholders(df)
         df = self._add_missing_flags(df)
 
-        # align schema
         cols = list(dict.fromkeys(self._columns_after_fit_))
         for c in cols:
             if c not in df.columns:
@@ -142,23 +135,27 @@ class FullPipelineCleaner(BaseEstimator, TransformerMixin):
             df = df.loc[:, ~df.columns.duplicated()]
         df = df.reindex(columns=cols)
 
-        # clip per learned bounds
         for c, (lo, hi) in self._clip_bounds_.items():
             if c in df.columns and pd.api.types.is_numeric_dtype(df[c]):
                 df[c] = df[c].clip(lower=lo, upper=hi)
         return df
 
 
-# -------- Feature engineering (merged table) --------
 class MergedFeatureEngineer(BaseEstimator, TransformerMixin):
-    """Add ratios, EXT_SOURCE deciles, simple bins, and selected aggregates from a merged table."""
+    """
+    Adds domain-specific feature engineering to a merged table, including:
+      - Ratios related to affordability (credit/income, annuity/credit).
+      - Equal-frequency bins (deciles) for `EXT_SOURCE` features.
+      - Group bins for Age, Employment Tenure, and Family Size.
+      - Domain-specific ratios from merged tables (BUREAU, CCB, INS).
+    """
 
     def __init__(self, ext_bins: int = 10):
         self.ext_bins = int(ext_bins)
-        self.ext_edges_ = {}
+        self.ext_edges_: Dict[str, np.ndarray] = {}
 
     @staticmethod
-    def _safe_div(a, b):
+    def _safe_div(a: Union[np.ndarray, pd.Series], b: Union[np.ndarray, pd.Series]):
         a = np.asarray(a, dtype=float)
         b = np.asarray(b, dtype=float)
         out = np.full_like(a, np.nan, dtype=float)
@@ -167,7 +164,6 @@ class MergedFeatureEngineer(BaseEstimator, TransformerMixin):
         return out
 
     def fit(self, X, y=None):
-        # learn quantile edges for EXT_SOURCE deciles (if columns exist)
         for col in ["APP_EXT_SOURCE_1", "APP_EXT_SOURCE_2", "APP_EXT_SOURCE_3"]:
             if col in X.columns:
                 qs = np.linspace(0, 1, self.ext_bins + 1)
@@ -175,12 +171,11 @@ class MergedFeatureEngineer(BaseEstimator, TransformerMixin):
                 self.ext_edges_[col] = np.unique(edges)
         return self
 
-    def transform(self, X):
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
         df = X.copy()
-        new_cols = {}
+        new_cols: Dict[str, Union[np.ndarray, pd.Series]] = {}
         have = set(df.columns)
 
-        # ---- Ratios (affordability) ----
         if {"APP_AMT_CREDIT", "APP_AMT_INCOME_TOTAL"}.issubset(have):
             new_cols["credit_to_income"] = self._safe_div(
                 df["APP_AMT_CREDIT"], df["APP_AMT_INCOME_TOTAL"]
@@ -202,14 +197,12 @@ class MergedFeatureEngineer(BaseEstimator, TransformerMixin):
                 df["APP_AMT_INCOME_TOTAL"], df["APP_CNT_FAM_MEMBERS"]
             )
 
-        # ---- EXT_SOURCE equal-frequency bins ----
         for col, edges in self.ext_edges_.items():
             if (col in have) and (edges.size >= 2):
                 new_cols[f"{col}_q"] = np.digitize(
                     df[col].values, edges[1:-1], right=True
                 ).astype("int16")
 
-        # ---- Age / Employment / Family bins ----
         if "APP_DAYS_BIRTH_YEARS" in have:
             new_cols["age_group"] = pd.cut(
                 df["APP_DAYS_BIRTH_YEARS"],
@@ -232,7 +225,6 @@ class MergedFeatureEngineer(BaseEstimator, TransformerMixin):
                 right=False,
             )
 
-        # ---- Domain ratios / shares (if inputs exist) ----
         if {"BUREAU_AMT_DEBT_SUM_TOTAL", "BUREAU_AMT_CREDIT_SUM_SUM"}.issubset(have):
             new_cols["BUREAU_DEBT_TO_CREDIT_SUM"] = self._safe_div(
                 df["BUREAU_AMT_DEBT_SUM_TOTAL"], df["BUREAU_AMT_CREDIT_SUM_SUM"]
@@ -258,26 +250,31 @@ class MergedFeatureEngineer(BaseEstimator, TransformerMixin):
                 df["INS_AMT_PAYMENT_SUM"], df["INS_AMT_INSTALMENT_SUM"]
             )
 
-        # batch add engineered features (prevents fragmentation)
         if new_cols:
             df = pd.concat([df, pd.DataFrame(new_cols, index=df.index)], axis=1)
 
         return df
 
 
-# -------- Encoder --------
 def make_encoder(scale_numeric: bool = True) -> ColumnTransformer:
+    """
+    Creates a `ColumnTransformer` for feature encoding and scaling.
+
+    It applies:
+      - SimpleImputer (median) to numeric features, followed by StandardScaler (optional).
+      - SimpleImputer (most_frequent) to categorical/object features, followed by OneHotEncoder.
+    """
     num_sel = make_column_selector(dtype_include=np.number)
     cat_sel = make_column_selector(dtype_exclude=np.number)
 
     try:
-        ohe = OneHotEncoder(
-            handle_unknown="ignore", sparse_output=False
-        )  # sklearn >= 1.2
+        ohe = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
     except TypeError:
-        ohe = OneHotEncoder(handle_unknown="ignore", sparse=False)  # sklearn < 1.2
+        ohe = OneHotEncoder(handle_unknown="ignore", sparse=False)
 
-    num_steps = [("imp", SimpleImputer(strategy="median"))]
+    num_steps: List[Tuple[str, BaseEstimator]] = [
+        ("imp", SimpleImputer(strategy="median"))
+    ]
     if scale_numeric:
         num_steps.append(("scaler", StandardScaler()))
 
@@ -297,11 +294,28 @@ def make_encoder(scale_numeric: bool = True) -> ColumnTransformer:
     )
 
 
-# -------- Factory --------
 def full_pipeline(
-    model, *, add_features: bool = True, scale_numeric: bool = True
+    model: BaseEstimator, *, add_features: bool = True, scale_numeric: bool = True
 ) -> Pipeline:
-    steps: list[tuple[str, object]] = [("clean", FullPipelineCleaner())]
+    """
+    Factory function to construct the complete preprocessing and modeling pipeline.
+
+    Parameters
+    ----------
+    model : BaseEstimator
+        The final estimator (e.g., LogisticRegression, RandomForestClassifier).
+    add_features : bool, optional
+        If True, includes the `MergedFeatureEngineer` step. Defaults to True.
+    scale_numeric : bool, optional
+        If True, includes `StandardScaler` in the numeric preprocessing chain.
+        Defaults to True.
+
+    Returns
+    -------
+    Pipeline
+        The scikit-learn pipeline object ready for `fit` and `predict`.
+    """
+    steps: List[Tuple[str, BaseEstimator]] = [("clean", FullPipelineCleaner())]
     if add_features:
         steps.append(("fe", MergedFeatureEngineer(ext_bins=10)))
     steps.append(("enc", make_encoder(scale_numeric=scale_numeric)))
