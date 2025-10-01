@@ -387,7 +387,6 @@ def tune_with_optuna(
     return out
 
 
-# ---------- small plotting helper (kept) ----------
 def plot_tuned_model_scores(
     results_dict, title="Tuned models (CV ROC-AUC)", annotate=True
 ):
@@ -395,24 +394,26 @@ def plot_tuned_model_scores(
     if not results_dict:
         print("No results to plot.")
         return
+
     items = sorted(results_dict.items(), key=lambda kv: kv[1], reverse=True)
     labels = [k for k, _ in items]
     scores = np.array([v for _, v in items], dtype=float)
 
     x = np.arange(len(scores))
     colors = plt.colormaps["viridis"](np.linspace(0, 1, len(scores)))
+
     plt.figure(figsize=(8, 4.5))
     plt.bar(x, scores, color=colors)
     plt.xticks(x, labels, rotation=15, ha="right")
     plt.ylabel("Best CV ROC-AUC")
     plt.title(title, fontweight="bold")
+
     if annotate:
         for i, s in enumerate(scores):
             plt.text(i, s + 0.002, f"{s:.3f}", ha="center", va="bottom", fontsize=9)
+
     plt.tight_layout()
     plt.show()
-
-    import numpy as np
 
 
 import matplotlib.pyplot as plt
