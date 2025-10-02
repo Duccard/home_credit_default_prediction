@@ -242,7 +242,7 @@ Measures accuracy of predicted probabilities, not just classification.
 
 ## Typical high-risk customer profile
 
-A likely defaulter is someone with low external source scores, who is male, younger, and has limited employment history. They often exhibit higher debt-to-income or goods-to-credit ratios, may have lower education, and a track record of refused or multiple credit applications.
+A likely defaulter is someone with low external source scores, who is male, younger, and has limited employment history. They often exhibit higher debt-to-income or goods-to-credit ratios, may have lower education, and a track record of refused or multiple credit applications. They also likely live in worse regions (worse regions clearly associates with higher default rates, from ~4.8% in best-rated regions to ~11.1% in worst) and are frequent or recent ID, phone, or address changers.
 
 ## Created Features
 
