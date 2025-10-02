@@ -54,7 +54,7 @@ Estimate, based on a person’s demographic profile, financial situation, and pa
 
 17. **Ensemble Models** – Combining multiple learners for stronger performance.
 
-18 **Model Evaluation** – Assessing ROC-AUC, F1, calibration, and stability on Validation set.
+18. **Model Evaluation** – Assessing ROC-AUC, F1, calibration, and stability on Validation set.
 
 19. **Model Interpretation** – Explaining model decisions with SHAP and feature importances.
 
@@ -162,7 +162,7 @@ Additional Standard Files
 
 - H1 **Approved.** Applicants with lower annual income (AMT_INCOME_TOTAL) are more likely to default. 
 
-- H2 **Approved**. Applicants(DAYS_BIRTH) have a higher probability of default than older applicants.
+- H2 **Approved**. Younger applicants(DAYS_BIRTH) have a higher probability of default than older applicants.
 
 - H3 **Approved**. Applicants with a higher number of refused or canceled past applications (PREV_NAME_CONTRACT_STATUS) are more likely to default. 
 
