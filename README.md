@@ -18,6 +18,146 @@ Many potential Home Credit customers have limited or no formal credit history, m
 
 Estimate, based on a person’s demographic profile, financial situation, and past credit behavior, how likely they are to fail to repay a loan.
 
+## Project Structure 
+
+1. **Introduction** – Overview of the Home Credit Default Risk problem and project goals.
+
+2. **Planning: Analysis, Investigation & POC** – Initial problem understanding, research, and proof of concept design.
+
+3. **Data Loading & Investigation** – Importing and exploring the raw datasets provided.
+
+4. **Aggregation & Merging** – Combining multiple related tables into a unified dataset.
+
+5. **Feature Filtering** – Removing irrelevant, redundant, less important, sparse, low-signal or highly missing features.
+
+6. **Data Splitting** – Dividing data into training, validation sets.
+
+7. **Data Cleaning** – Handling missing values, outliers, and inconsistent entries.
+
+8. **EDA: Target Distribution** – Examining class balance of default vs. non-default.
+
+9. **EDA: Univariate Analysis** – Studying individual feature distributions.
+
+10. **EDA: Bivariate Analysis** – Investigating relationships between features and target.
+
+11. **EDA: Correlation Analysis** – Measuring correlations and multicollinearity across features.
+
+12. **Statistical Inference** – Applying hypothesis tests and confidence intervals for insights.
+
+13. **POC** – Building a simple baseline pipeline to validate approach feasibility.
+
+14. **Feature Engineering** – Creating new predictive features, bins, pipelines structures.
+
+15. **Model Training & Cross Validation** – Fitting models with proper CV strategy.
+
+16. **Model Tuning** – Optimizing hyperparameters using Optuna and grid search.
+
+17. **Ensemble Models** – Combining multiple learners for stronger performance.
+
+18 **Model Evaluation** – Assessing ROC-AUC, F1, calibration, and stability on Validation set.
+
+19. **Model Interpretation** – Explaining model decisions with SHAP and feature importances.
+
+20. **Model Submission & Deployment** – Generating Kaggle submissions and deploying API on GCP.
+
+21. **Conclusions & Possible Analysis Improvements** – Key findings and ideas for improvement in the future projects.
+
+## Project Folder & Files
+
+1. Data (/data)
+
+- application_train.csv, application_test.csv – main Home Credit datasets (train/test).
+
+- bureau.csv, bureau_balance.csv – bureau data and historical balances.
+
+- credit_card_balance.csv – credit card monthly balances.
+
+- installments_payments.csv – previous installment payments.
+
+- POS_CASH_balance.csv – point-of-sale and cash loan balances.
+
+- previous_application.csv – previous loan applications.
+
+- sample_submission.csv – Kaggle sample submission file.
+
+- submission.csv – generated submission file.
+
+- HomeCredit_columns_description.csv – column metadata.
+
+- home_credit_schema.png – data schema diagram.
+
+2, Models (/models)
+
+Saved pipelines and tuned models:
+
+- *_pipeline.pkl – trained ML pipelines (CatBoost, LightGBM, XGBoost, ensemble models).
+
+- *_best_params.json – hyperparameter search results from Optuna.
+
+- *_meta.json – metadata for ensemble models (stacking/soft voting)
+
+3. Notebooks (/notebooks)
+
+- credit_risk_modelling.ipynb – main analysis, feature engineering, model training.
+
+4. Reports (/reports)
+
+- sweetviz_compare_target.html – exploratory bivariate data analysis (EDA) report.
+
+5. Source Code (/src)
+
+- agg_merging_functions.py – merges raw application data with bureau, POS, CCB, etc.
+
+- cleaning_functions.py – handles missing values, outlier clipping, imputation.
+
+- data_functions.py – utilities for loading, schema inspection, and data prep.
+
+- ensemble_functions.py – building/optimizing voting & stacking ensembles.
+
+- evaluation_functions.py – scoring functions (AUC, ROC, calibration, etc.).
+
+- fe_functions.py – feature engineering helpers (permutation importance, selection).
+
+- full_pipeline.py – main preprocessing + encoding pipeline.
+
+- graph_functions.py – visualization utilities (heatmaps, default rate plots).
+
+- interpretation_functions.py – SHAP explainability functions.
+
+- model_functions.py – model training, Optuna tuning, CV evaluation.
+
+- poc_pipeline.py – experimental pipelines for quick prototyping.
+
+- selected_pipeline.py – feature-selected version of the pipeline.
+
+- serve.py – FastAPI server for model deployment.
+
+- statistical_functions.py – statistical hypothesis testing utilities.
+
+6. Schema (/schema)
+
+- home_credit_schema.png - data schema of Home Credit data files.
+
+Deployment
+
+- main.py – FastAPI entrypoint.
+
+- serve.py – defines /predict, /health, /version endpoints.
+
+- Dockerfile – container definition for running the API.
+
+- api-requirements.txt – API dependencies (lightweight).
+
+- .dockerignore, .gitignore – ignore rules.
+
+Additional Standard Files
+
+- requirements.txt – full project dependencies.
+
+- 341.md - project requirements
+
+- README.md - info fyle about the project
+
 ## Hypotheses Approval
 
 - H1 **Approved.** Applicants with lower annual income (AMT_INCOME_TOTAL) are more likely to default. 
@@ -165,6 +305,10 @@ Worst lateness (days).
 ## Best Model
 
 Soft Vote Ensemble Model (XGB/LGBM/CatBoost) with tuned weights (0.3 XGB, 0.2 LGBM, 0.5 CB) achieved highest score of AUC ROC of around 0.8 surpassing all other models.
+
+## Best Submission Result
+
+**Public Score:** ROC AUC 0.785.
 
 ## License 
 
