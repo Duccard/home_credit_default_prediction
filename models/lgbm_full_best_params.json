@@ -1,5 +1,5 @@
 {
-  "weight_mode": "is_unbalance",
-  "n_estimators": 600,
-  "learning_rate": 0.01108099655992483
+  "weight_mode": "none",
+  "n_estimators": 900,
+  "learning_rate": 0.008004281659655487
 }

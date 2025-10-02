@@ -11,5 +11,5 @@
   ],
   "trained_on": "X_train (full)",
   "threshold": 0.155,
-  "notes": "Top-level fitted preprocessing + plain-model soft voter."
+  "notes": "Final soft-vote ensemble trained on full train set."
 }
